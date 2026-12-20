@@ -844,3 +844,48 @@ def sync38(api,mode,offline,device):
     stamp=datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     atomic_write(SYNC_LOCAL,canonical(dict(base=h,last=stamp)))
     return ('저장 및 사용권 반환' if release else '다운로드 완료' if changed else '저장 완료' if h!=cloud else '동기화 확인')+f' • {len(target)}개 파일 • '+stamp,changed,until
+
+PUBLIC_DIARY='📖ㆍ개인일지'
+
+async def diary_plan(g):
+    if g.id!=ID: raise ValueError('서버 불일치')
+    channels=await g.fetch_channels()
+    config=read()
+    def simple(name):
+        return re.sub('[^a-z가-힣0-9]','',name.lower())
+    if any(c.id==config.get('publicDiary') or simple(c.name) in ('개인일지','공개개인일지','개인일지공개') for c in channels):
+        raise ValueError('개인일지 채널이 이미 있습니다. 기존 채널과 권한은 유지했습니다.')
+    cats=[c for c in channels if c.type==discord.ChannelType.category and simple(c.name) in ('community자유공간','자유공간','community')]
+    if len(cats)!=1 or cats[0].id==config.get('personalCategory'):
+        raise ValueError('COMMUNITY 자유공간 카테고리를 하나만 지정해 주세요.')
+    cat=cats[0]
+    if sum(c.category_id==cat.id for c in channels)>=50:
+        raise ValueError('자유공간 카테고리에 빈자리가 없습니다.')
+    p=cat.permissions_for(g.me)
+    if not (p.view_channel and p.manage_channels and p.manage_roles and p.send_messages and p.read_message_history):
+        raise ValueError('자유공간에서 봇의 채널 관리·역할 관리·보기·쓰기·기록 읽기 권한을 확인하세요.')
+    ov=cat.overwrites
+    everyone=g.default_role
+    access=cat.overwrites_for(everyone)
+    access.update(view_channel=True,read_message_history=True,send_messages=True)
+    ov[everyone]=access
+    return cat,ov
+
+async def create_diary(g,confirm):
+    cat,ov=await diary_plan(g)
+    if not await confirm(f'{cat.name} → {PUBLIC_DIARY} 텍스트 채널 1개 생성\n서버 전체에 보기·기록 읽기·작성 허용 (@everyone)\n자유공간의 개별 역할 제한은 유지됩니다.\n비공개 일지와 메모는 복사하거나 변경하지 않습니다.'):
+        return
+    fresh,latest=await diary_plan(g)
+    if fresh.id!=cat.id or fresh.name!=cat.name or latest!=ov:
+        raise ValueError('카테고리 또는 권한이 변경되었습니다. 다시 확인하세요.')
+    c=await g.create_text_channel(PUBLIC_DIARY,category=fresh,overwrites=latest,
+        topic='서버 멤버에게 공개되는 육성일지입니다. 날짜 · 사냥터 · 경험치 · 획득 재료 · 오늘의 성과 · 다음 목표를 자유롭게 기록하세요. 비공개 기록은 개인공간을 이용해 주세요.',
+        reason='상단 공개 개인일지 생성')
+    d=read()
+    d['publicDiary']=c.id
+    save(d)
+    channel=await g.fetch_channel(c.id)
+    access=channel.overwrites_for(g.default_role)
+    if channel.category_id!=cat.id or not (access.view_channel and access.read_message_history and access.send_messages):
+        raise ValueError('채널이 생성됐습니다. Discord에서 위치와 공개 권한을 확인하세요.')
+    return channel

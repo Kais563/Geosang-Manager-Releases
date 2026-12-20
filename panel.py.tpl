@@ -209,6 +209,16 @@ def worker(token,commands):
                 events.put(('snapshot',snapshot_for(g)))
                 return
             if isinstance(mode,tuple): return await personnel(g,mode)
+            if mode=='publicDiary':
+                try:
+                    async with lock:
+                        room=await guild.create_diary(g,confirm)
+                    if room:
+                        events.put(('diaryResult',f'{room.name} 생성 및 공개 권한 확인 완료'))
+                        events.put(('snapshot',snapshot_for(g)))
+                except (ValueError,discord.HTTPException) as e:
+                    events.put(('diaryResult',str(e)))
+                return
             if mode=='check':
                 events.put(('snapshot',snapshot_for(g)))
                 events.put(('log','채널과 역할을 새로고침했습니다.'))
@@ -535,6 +545,10 @@ def main():
         b=ttk.Button(parent,text=title,command=call,state='disabled')
         b.pack(side='right',padx=3)
         buttons.append(b)
+    publicbar=ttk.Frame(personal)
+    publicbar.pack(fill='x',pady=5)
+    opbutton(publicbar,'공개 개인일지 생성',lambda:request('publicDiary'))
+    ttk.Label(publicbar,text='자유공간  /  📖ㆍ개인일지  ·  서버 전체 공유용 채널 1개',foreground=accent).pack(side='left')
     caption(personal,'멤버 한 명당 육성일지와 개인메모를 별도 생성합니다. 서버 소유자·관리자와 봇은 접근할 수 있습니다.')
     pbar=ttk.Frame(personal)
     pbar.pack(side='bottom',fill='x',pady=8)
@@ -1157,7 +1171,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
@@ -1181,6 +1195,9 @@ def main():
                 if k==selected[0]: replace36(val)
                 else: log('채널이 변경되어 불러오기를 취소했습니다.')
             elif kind=='role_error39': messagebox.showwarning('서버 적용 확인',x,parent=root)
+            elif kind=='diaryResult':
+                log(x)
+                messagebox.showinfo('공개 개인일지',x,parent=root)
             elif kind=='view35': receive_roles(x)
             elif kind=='members': populate(x)
             elif kind=='audit': history34()
