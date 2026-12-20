@@ -1,0 +1,846 @@
+import discord, json, datetime, asyncio
+from pathlib import Path
+ID=__LOCAL_0__
+KINGS=['🔥 지국천왕','💧 다문천왕','🌪️ 광목천왕','⚡ 증장천왕']
+GROUPS={'주력 사천왕':KINGS,
+        '플레이 스타일':['⚔️ 본캐사냥','🏹 반자사','⛏️ 장인기술','📦 자급자족','💰 장사','🐉 보스사냥','📈 육성중'],
+        '접속 시간':['🌅 오전반','☀️ 오후반','🌙 야간반','🌃 새벽반','📅 주말반'],
+        '알림':['📢 공지알림','⚔️ 파티모집','🎁 이벤트알림','💰 거래알림','📰 업데이트알림']}
+SELF=sum(GROUPS.values(),[])
+OFFICERS=['🏯 도방','📜 대행수','🪭 행수']
+TRAINEE='🌱 수습상단원'
+STAFF=['👑 대방','🛡️ 운영진',*OFFICERS,'💎 정예상단원','⚔️ 상단원',TRAINEE,'💤 휴면상단원']
+COLORS=dict(zip(SELF+STAFF,[0xeb5757,0x539aff,0x36bd89,0xf5cc42]+[0]*(len(SELF)-len(KINGS))+[0xf5c842,0xe95464,0xff914d,0xd687ef,0x32c5be,0x965bde,0x439df4,0x42c873,0x939aa2]))
+CHANNEL='🎭ㆍ역할선택'
+def allowed(g,d,n):
+    r=g.get_role(d.get(n,0))
+    return bool(n in SELF and r and r.name==n and g.me.guild_permissions.manage_roles and safe(g,r))
+def similar(g,n):
+    import re
+    norm=lambda v:re.sub('[^가-힣A-Za-z0-9]','',v).lower()
+    return any(norm(r.name)==norm(n) for r in g.roles)
+def channels(g):
+    return [c for c in g.text_channels if c.name.replace(' ','').endswith('역할선택')]
+def summary(g,d):
+    rows=[]
+    for names in GROUPS.values():
+        ok=sum(allowed(g,d,n) for n in names)
+        problems=sum(not allowed(g,d,n) and similar(g,n) for n in names)
+        rows.append(f'{ok} / {len(names)} 준비'+(f'   ·   확인 필요 {problems}' if problems else ''))
+    return rows
+RENAME={'INFORMATION ┃ 상단 안내':'📌 INFORMATION ┃ 상단 안내','🤝ㆍ거래':'🤝ㆍ거래및나눔','📸ㆍ스크린샷':'📸ㆍ득템및인증'}
+NEW=[('VOICE','☕ㆍ사랑방','voice'),('MANAGEMENT','🔒ㆍ면담실','voice')]
+state=Path('__LOCAL_4__.json')
+def read():
+    return json.loads(state.read_text('utf8')) if state.exists() else {}
+def save(d):
+    tmp=state.with_suffix('.tmp')
+    tmp.write_text(json.dumps(d,ensure_ascii=False,indent=2),'utf8')
+    tmp.replace(state)
+def safe(g,r):
+    return r and not r.permissions.value and not r.managed and not r.is_default() and r<g.me.top_role and not any(c.overwrites_for(r).pair()[0].value for c in g.channels)
+def plan(g,mode):
+    if g.id!=ID: raise ValueError('서버 불일치')
+    d=read()
+    ops=[]
+    if mode=='picker':
+        bad=[n for n in SELF if not allowed(g,d,n)]
+        if bad: raise ValueError('먼저 자율 역할 생성 또는 권한 확인 • '+', '.join(bad))
+        cs=channels(g)
+        if len(cs)>1: raise ValueError('역할선택 채널이 여러 개입니다. 이름을 구분하세요.')
+        if not cs:
+            cats=[c for c in g.categories if 'INFORMATION' in c.name or '상단 안내' in c.name]
+            if len(cats)!=1: raise ValueError('상단 안내 카테고리를 확인하세요.')
+            if not cats[0].permissions_for(g.me).manage_channels: raise ValueError('상단 안내 채널 관리 권한이 필요합니다.')
+            ops.append(('make',cats[0].id,CHANNEL))
+        elif not cs[0].permissions_for(g.me).send_messages or not cs[0].permissions_for(g.me).view_channel:
+            raise ValueError('역할선택 채널에서 봇 보기와 메시지 보내기를 허용하세요.')
+        if not cs or cs[0].id!=d.get('pickChannel') or not d.get('pickMessage'):
+            ops.append(('publish',cs[0].id if cs else 0,'사천왕 버튼 4개 및 선택 메뉴 3개'))
+    if mode in ('staff','officers'):
+        if not g.me.guild_permissions.manage_roles: raise ValueError('역할 관리 권한이 필요합니다.')
+        for n in (OFFICERS if mode=='officers' else STAFF):
+            if not similar(g,n): ops.append(('role',0,n))
+    if mode=='roles':
+        if not g.me.guild_permissions.manage_roles: raise ValueError('봇의 역할 관리 권한이 필요합니다.')
+        for name in SELF:
+            r=g.get_role(d.get(name,0))
+            if r:
+                if not safe(g,r) or r.name!=name: raise ValueError(name+' 권한과 역할 순서를 확인하세요.')
+            elif similar(g,name):
+                raise ValueError(name+' 유사 역할이 이미 있어 자동 등록을 중단했습니다. 기존 역할 이름을 확인하세요.')
+            else: ops.append(('role',0,name))
+    if mode=='channels':
+        names=[c.name for c in g.channels]
+        for c in g.channels:
+            if c.name in RENAME and RENAME[c.name] not in names and names.count(c.name)==1:
+                ops.append(('rename',c.id,RENAME[c.name]))
+        for key,name,kind in NEW:
+            cats=[c for c in g.categories if key in c.name]
+            if name in names or len(cats)!=1: continue
+            cat=cats[0]
+            if key=='MANAGEMENT' and cat.overwrites_for(g.default_role).view_channel is not False: continue
+            if kind=='forum' and 'COMMUNITY' not in g.features: kind='text'
+            ops.append((kind,cat.id,name))
+    if mode=='post':
+        if not all(safe(g,g.get_role(d.get(n,0))) and g.get_role(d[n]).name==n for n in KINGS):
+            raise ValueError('먼저 사천왕 역할을 적용하세요. 역할에 별도 권한을 주지 마세요.')
+        cs=[c for c in g.text_channels if c.name=='👋ㆍ가입인사']
+        if len(cs)!=1: raise ValueError('가입인사 채널을 확인하세요.')
+        if not d.get('message'): ops.append(('post',cs[0].id,'사천왕 선택 버튼 4개 게시'))
+    return ops
+def preview(g,ops):
+    if all(k=='role' for k,i,n in ops):
+        return '표시용 역할 추가 • 별도 권한 없음\n'+'\n'.join('   '.join(n for _,_,n in ops[j:j+3]) for j in range(0,len(ops),3))
+    if ops[-1][0]=='publish':
+        dest=g.get_channel(ops[0][1]).name
+        return (dest+' 아래 '+CHANNEL+' 생성 (카테고리 권한 상속)' if ops[0][0]=='make' else dest+'에 게시')+'\n\n'+TEXT+'\n\n'+ops[-1][2]
+    labels={'role':'역할 추가','rename':'이름 변경','voice':'음성','forum':'포럼','text':'텍스트','post':'메시지 게시'}
+    return '\n'.join(labels[k]+'   '+(g.get_channel(i).name+' → ' if i else '')+n for k,i,n in ops)
+class Picker(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.lock=asyncio.Lock()
+        for i,n in enumerate(KINGS):
+            b=discord.ui.Button(label=n,custom_id=f'__LOCAL_4__:king:{i}')
+            async def click(it,name=n):
+                await it.response.defer(ephemeral=True,thinking=True)
+                try:
+                    async with self.lock:
+                        g=it.guild
+                        d=read()
+                        if it.guild_id!=ID or it.message.id!=d.get('message'): raise ValueError()
+                        r=g.get_role(d[name])
+                        m=await g.fetch_member(it.user.id)
+                        if not safe(g,r) or r.name!=name: raise ValueError()
+                        remove=r in m.roles
+                        await (m.remove_roles if remove else m.add_roles)(r,reason='본인 사천왕 선택')
+                        msg=name+(' 해제 완료' if remove else ' 추가 완료')
+                except Exception:
+                    msg='변경 실패 • 운영진에게 역할 순서와 권한 확인을 요청하세요.'
+                await it.followup.send(msg,ephemeral=True)
+            b.callback=click
+            self.add_item(b)
+class Unified(discord.ui.View):
+    def __init__(self,lock):
+        super().__init__(timeout=None)
+        self.lock=lock
+        for i,n in enumerate(KINGS):
+            b=discord.ui.Button(label=n,row=0,custom_id=f'__LOCAL_4__:pick:k:{i}')
+            async def king(it,name=n):
+                await self.toggle(it,[name])
+            b.callback=king
+            self.add_item(b)
+        for row,(title,names) in enumerate(list(GROUPS.items())[1:],1):
+            menu=discord.ui.Select(row=row,custom_id=f'__LOCAL_4__:pick:g:{row}',placeholder=title+'  ·  추가 또는 해제할 항목 선택',min_values=1,max_values=len(names),options=[discord.SelectOption(label=n,value=n) for n in names])
+            async def pick(it,choices=tuple(names)):
+                vals=set(it.data.get('values',[]))
+                await self.toggle(it,[n for n in choices if n in vals])
+            menu.callback=pick
+            self.add_item(menu)
+    async def toggle(self,it,names):
+        await it.response.defer(ephemeral=True,thinking=True)
+        result=[]
+        try:
+            async with self.lock:
+                d=read()
+                g=it.guild
+                if not names or it.guild_id!=ID or it.channel_id!=d.get('pickChannel') or it.message.id!=d.get('pickMessage'): raise ValueError()
+                m=await g.fetch_member(it.user.id)
+                for n in names:
+                    if not allowed(g,d,n): raise ValueError()
+                    r=g.get_role(d[n])
+                    remove=r in m.roles
+                    await (m.remove_roles if remove else m.add_roles)(r,reason='상단원 본인 선택')
+                    result.append(('해제  ' if remove else '추가  ')+n)
+        except Exception:
+            result.append('일부 또는 전체 변경 실패 • 운영진에게 역할 권한 및 순서 확인을 요청하세요.')
+        await it.followup.send('\n'.join(result),ephemeral=True)
+async def apply(g,mode,ops,view,log):
+    if plan(g,mode)!=ops: raise ValueError('구성이 바뀌었습니다. 다시 확인하세요.')
+    stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    Path('before-'+stamp+'.json').write_text(json.dumps(dict(channels=[(c.id,c.name,str(c.type),c.category_id,c.position) for c in g.channels],roles=[(r.id,r.name,r.permissions.value) for r in g.roles],changes=ops),ensure_ascii=False,indent=2),'utf8')
+    d=read()
+    for k,i,n in ops:
+        c=g.get_channel(i)
+        if k=='role':
+            r=await g.create_role(name=n,permissions=discord.Permissions.none(),colour=discord.Colour(COLORS[n]),reason='상단 표시용 역할')
+            d[n]=r.id
+            save(d)
+        elif k=='make':
+            destination=await g.create_text_channel(n,category=c)
+        elif k=='publish':
+            dest=c if i else destination
+            posted=await dest.send(TEXT,view=view,allowed_mentions=discord.AllowedMentions.none())
+            d.update(pickChannel=dest.id,pickMessage=posted.id)
+            save(d)
+        elif k=='rename': await c.edit(name=n)
+        elif k=='post':
+            msg=await c.send('**주력 사천왕을 선택해 주세요**\n여러 개를 선택할 수 있어요. 다시 누르면 해당 역할이 해제됩니다.',view=view)
+            d['message']=msg.id
+            save(d)
+        else:
+            fn={'voice':g.create_voice_channel,'text':g.create_text_channel,'forum':g.create_forum}[k]
+            await fn(n,category=c,**({'user_limit':3} if '면담실' in n else {}))
+        log('완료 • '+n)
+
+AUTO=Path('probation.enabled')
+HISTORY=Path('staff-history.jsonl')
+def record(label,uid,old,new):
+    line=dict(time=datetime.datetime.now().isoformat(timespec='seconds'),action=label,id=str(uid),before=old,after=new)
+    with HISTORY.open('a',encoding='utf8') as f: f.write(json.dumps(line,ensure_ascii=False)+'\n')
+def known(g,name):
+    if name not in STAFF+SELF: raise ValueError('지원하지 않는 역할')
+    matches=[r for r in g.roles if r.name==name]
+    if len(matches)!=1 or matches[0].managed: raise ValueError(name+' • 역할 관리 탭에서 생성하거나 중복 이름을 확인하세요.')
+    r=matches[0]
+    if read().get(name,r.id)!=r.id: raise ValueError(name+' • 저장된 역할 ID를 확인하세요.')
+    return r
+def manageable(g,r):
+    if not g.me.guild_permissions.manage_roles or not r.is_assignable():
+        raise ValueError(r.name+' • 봇보다 위에 있거나 관리 불가합니다. 상위 직책은 Discord에서 지정하세요.')
+def titles(m):
+    return [r for r in m.roles if r.name in STAFF]
+def roster(g):
+    return [(str(m.id),m.display_name,m.name,' · '.join(r.name for r in titles(m)) or '—',
+        ', '.join(r.name for r in m.roles if not r.is_default()) or '없음',m.bot)
+        for m in sorted(g.members,key=lambda m:(m.bot,m.display_name.casefold()))]
+def changes(g,m,name,automatic=False):
+    if g.id!=ID or m.bot or m.id==g.owner_id or m.top_role>=g.me.top_role:
+        raise ValueError('서버 소유자·봇·동급 이상 멤버는 Discord에서 직접 관리하세요.')
+    current=titles(m)
+    target=known(g,name) if name else None
+    if automatic and json.loads(AUTO.read_text('utf8'))!=json.loads(json.dumps(rolekey(g,target))):
+        raise ValueError('수습 역할 권한이 바뀌었습니다. 자동 지정을 다시 설정하세요.')
+    if target and target.permissions.administrator: raise ValueError('관리자 권한 역할은 직접 지정하세요.')
+    if target and name==STAFF[0]: raise ValueError('대방 지정은 서버 소유자가 Discord에서 직접 진행하세요.')
+    if automatic and (current or name!=TRAINEE or not safe(g,target) or read().get(name)!=target.id):
+        raise ValueError('자동 지정은 앱에서 생성한 무권한 수습 역할과 직책 없는 멤버만 가능합니다.')
+    for r in current:
+        if known(g,r.name)!=r or r.permissions.administrator or r.name==STAFF[0]:
+            raise ValueError('기존 상위 직책은 Discord에서 직접 변경하세요.')
+        manageable(g,r)
+    if target: manageable(g,target)
+    return current,target
+def rolekey(g,r):
+    return (r.id,r.name,r.permissions.value,[(c.id,c.overwrites_for(r).pair()[0].value,c.overwrites_for(r).pair()[1].value) for c in g.channels if r in c.overwrites])
+def signature(g,old,new):
+    return [rolekey(g,r) for r in old],rolekey(g,new) if new else None
+async def assign(g,uid,name,confirm,auto=False):
+    m=await g.fetch_member(uid)
+    if auto and (m.bot or titles(m) or not AUTO.exists()): return
+    old,new=changes(g,m,name,auto)
+    if old==([new] if new else []): raise ValueError('이미 해당 직책입니다.')
+    prev=', '.join(r.name for r in old) or '없음'
+    after=name or '없음'
+    sig=signature(g,old,new)
+    if not auto:
+        note='이 직책의 서버 권한과 채널 접근권도 적용됩니다.' if new else '기존 직책의 접근권도 사라집니다.'
+        if not await confirm(f'{m.display_name} (@{m.name})  ·  {uid}\n{prev} → {after}\n{note}\n사천왕 등 다른 역할은 유지됩니다.'): return
+    m=await g.fetch_member(uid)
+    old,new=changes(g,m,name,auto)
+    if signature(g,old,new)!=sig: raise ValueError('직책 또는 권한이 바뀌었습니다. 새로고침하세요.')
+    if auto and not AUTO.exists(): return
+    why='신규 가입 수습 지정' if auto else '상단 직책 변경'
+    record(why+' 요청',uid,prev,after)
+    try:
+        for r in old:
+            if r!=new: await m.remove_roles(r,reason=why)
+        if new and new not in old: await m.add_roles(new,reason=why)
+    except Exception:
+        record(why+' 중단 · 실제 역할 확인 필요',uid,prev,after)
+        raise
+    record(why+' 완료',uid,prev,after)
+def private_plan(g):
+    if g.id!=ID or not g.me.guild_permissions.manage_roles: raise ValueError('역할 관리 권한이 필요합니다.')
+    cats=[x for x in g.categories if 'MANAGEMENT' in x.name and '운영진' in x.name]
+    if len(cats)!=1: raise ValueError('운영진 전용 MANAGEMENT 카테고리를 확인하세요.')
+    cat=cats[0]
+    trusted=[known(g,n) for n in STAFF[:2]]
+    ops=[]
+    for c in [cat]+list(cat.channels):
+        if not c.permissions_for(g.me).manage_roles or not c.permissions_for(g.me).manage_channels:
+            raise ValueError(c.name+' 관리 권한이 필요합니다.')
+        ov=c.overwrites
+        # Uncached member overwrites must not be silently lost.
+        if any(not isinstance(t,(discord.Role,discord.Member)) for t in ov):
+            raise ValueError(c.name+' • 확인되지 않은 권한 대상이 있어 중단했습니다.')
+        def key(): return sorted((k.id,*[p.value for p in v.pair()]) for k,v in ov.items())
+        before=key()
+        conflicts=[]
+        for t,o in ov.items():
+            if t not in [g.default_role,g.me,*trusted] and o.view_channel is True:
+                conflicts.append(str(t.id))
+        if conflicts: raise ValueError(c.name+' • 별도 보기 허용이 있습니다. Discord에서 검토하세요. 대상 ID '+', '.join(conflicts))
+        ov.setdefault(g.default_role,discord.PermissionOverwrite()).view_channel=False
+        for t in trusted+[g.me]:
+            o=ov.setdefault(t,discord.PermissionOverwrite())
+            o.view_channel=True
+            o.send_messages=True
+            o.read_message_history=True
+        if key()!=before: ops.append((c,ov,before,key()))
+    return ops
+async def private(g,confirm):
+    ops=private_plan(g)
+    if not ops: raise ValueError('이미 적용되어 있습니다.')
+    msg='운영진 전용 카테고리 및 하위 채널\n'+', '.join(c.name for c,_,_,_ in ops)+'\n@everyone 보기 거부\n대방·운영진·현재 봇 보기, 쓰기, 기록 읽기 허용\n서버 소유자·관리자는 항상 접근 가능합니다.'
+    if not await confirm(msg): return
+    fresh=private_plan(g)
+    snapshot=lambda rows:[(c.id,b,a) for c,_,b,a in rows]
+    if snapshot(ops)!=snapshot(fresh): raise ValueError('권한 구성이 변경되었습니다.')
+    Path('permissions-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json').write_text(json.dumps(snapshot(fresh)),'utf8')
+    for c,ov,b,a in fresh:
+        if c!=fresh[0][0] and c.permissions_synced and isinstance(fresh[0][0],discord.CategoryChannel): continue
+        await c.edit(overwrites=ov,reason='운영진 전용 접근 설정')
+        record('운영진 채널 설정',c.id,b,a)
+
+def display_roles(g):
+    if g.id!=ID: raise ValueError('서버 불일치')
+    result=[]
+    for r in reversed(g.roles):
+        if r.is_default(): continue
+        reason=('연동 관리' if r.managed else '권한 없음' if not g.me.guild_permissions.manage_roles
+                else '상위 역할' if not r.is_assignable() else '')
+        result.append((r.id,r.name,r.position,r.hoist,r.colour.value,reason))
+    return result
+
+def display_members(g):
+    return sorted([(m.display_name,m.bot,{r.id for r in m.roles}) for m in g.members],key=lambda row:row[0].casefold())
+
+def plan39(rows,mode):
+    priority=STAFF+SELF
+    names=[r[1] for r in rows]
+    slots=[r[2] for r in rows]
+    saved=read()
+    result=list(rows)
+    block=[]
+    def flush():
+        ordered=sorted((result[j] for j in block),key=lambda r:priority.index(r[1]))
+        for j,r in zip(block,ordered):
+            result[j]=(*r[:2],slots[j],*r[3:])
+        block.clear()
+    for j,(i,n,p,h,c,lock) in enumerate(rows):
+        if lock or n not in priority or names.count(n)!=1 or saved.get(n,i)!=i:
+            flush()
+            continue
+        if mode in ('preset','clear') and n in SELF and n not in KINGS:
+            c=0
+        if mode=='preset' and n in STAFF and not c:
+            c=COLORS[n]
+        result[j]=(i,n,p,h,c,lock)
+        if mode=='clear' or p<=0 or slots.count(p)!=1:
+            flush()
+        else:
+            block.append(j)
+    flush()
+    return result
+
+def restore39(rows,backup):
+    if not isinstance(backup,list) or not rows or len(rows)!=len(backup):
+        raise ValueError('역할 수가 달라 복원할 수 없습니다.')
+    live={r[0]:r for r in rows}
+    result=[]
+    for j,row in enumerate(backup):
+        if not isinstance(row,list) or len(row)!=6: raise ValueError('역할 백업 형식 오류')
+        i,n,p,h,c,lock=row
+        r=live.get(i)
+        if not r or r[1]!=n or type(h)!=bool or type(c)!=int or p!=rows[j][2]:
+            raise ValueError('역할 ID, 이름 또는 순위가 달라 복원을 중단했습니다.')
+        if r[5] or lock:
+            if rows[j][0]!=i: raise ValueError('잠긴 역할 위치가 다릅니다.')
+            result.append(r)
+        else: result.append((i,n,p,h,c,r[5]))
+    display_delta(rows,result)
+    return result
+
+def retry39(old,wanted,live):
+    if not old or len(old)!=len(live): return False
+    before={r[0]:r for r in old}
+    target={r[0]:r for r in wanted}
+    if set(before)!=set(target): return False
+    for row in live:
+        i=row[0]
+        if i not in before or any(v not in (before[i][j],target[i][j]) for j,v in enumerate(row)):
+            return False
+    display_delta(live,wanted)
+    return True
+
+def issues39(rows):
+    ranks=[j for j,r in enumerate(rows) if r[1] in STAFF]
+    return [r[1] for j,r in enumerate(rows) if
+            (r[1] in SELF and r[4] and ranks and j<max(ranks)) or
+            (r[1] in STAFF and not r[4])]
+
+def groups_for(rows,people):
+    buckets={i:[] for i,_,_,h,_,_ in rows if h}
+    buckets[None]=[]
+    for name,bot,ids in people:
+        title=next((i for i in buckets if i in ids),None)
+        source=next((r for r in rows if r[0] in ids and r[4]),None)
+        rank=next((r for r in rows if r[0] in ids and r[1] in STAFF),None)
+        conflict=rank and (not source or rank[0]!=source[0])
+        label=('⚠ ' if conflict else '')+name+(' [봇]' if bot else '')
+        buckets[title].append((label+'  ·  '+(source[1] if source else '기본색'),source[4] if source else 0))
+    return buckets
+
+def display_delta(old,new):
+    before={r[0]:r for r in old}
+    if len(new)!=len(old) or {r[0] for r in new}!=set(before): raise ValueError('역할 목록이 다릅니다.')
+    pos=[r[2] for r in old]
+    edits=[]; preview=[]; moves={}
+    for j,row in enumerate(new):
+        i,n,p,h,c,lock=row
+        original=before[i]
+        if p!=pos[j] or (i,n,lock)!=(original[0],original[1],original[5]) or not 0<=c<=0xffffff:
+            raise ValueError('역할 정보가 올바르지 않습니다.')
+        if row==original and old[j][0]==i: continue
+        if lock: raise ValueError(n+' · '+lock)
+        changes=[]
+        if original[2]!=p or old[j][0]!=i:
+            if original[2]==p or pos.count(p)!=1 or pos.count(original[2])!=1 or p<=0: raise ValueError('동일 순위 역할은 Discord에서 정렬하세요.')
+            lo,hi=sorted((pos.index(original[2]),j))
+            if any(r[5] for r in old[lo:hi+1]): raise ValueError('잠긴 역할을 건너뛸 수 없습니다.')
+            moves[i]=p
+            changes.append(f'순위 {original[2]} → {p}')
+        opts={}
+        if original[3]!=h:
+            opts['hoist']=h
+            changes.append('분리 표시 '+('켜기' if h else '끄기'))
+        if original[4]!=c:
+            opts['colour']=discord.Colour(c)
+            changes.append(f'#{original[4]:06X} → #{c:06X}')
+        if opts: edits.append((i,opts))
+        preview.append(n+'   '+', '.join(changes))
+    return moves,edits,preview
+
+async def set_display(g,old,new,confirm,log):
+    if display_roles(g)!=old: raise ValueError('역할이 바뀌었습니다. 새로고침 후 다시 설정하세요.')
+    moves,edits,preview=display_delta(old,new)
+    if not preview: raise ValueError('변경할 항목이 없습니다.')
+    note='\n역할 순서는 관리 범위와 닉네임 색상에도 영향을 줍니다.' if moves else ''
+    if not await confirm('\n'.join(preview)+note): return
+    if display_roles(g)!=old: raise ValueError('승인 중 역할이 변경되었습니다. 다시 확인하세요.')
+    before={r[0]:r for r in old}
+    path=Path('display-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json')
+    path.write_text(json.dumps(old,ensure_ascii=False),'utf8')
+    log('변경 전 백업 • '+path.name)
+    done=0
+    stage='역할 순서'
+    try:
+        if moves:
+            await g.edit_role_positions({g.get_role(i):p for i,p in moves.items()},reason='상단 역할 순서 변경')
+            done+=1
+            for i,p in moves.items(): record('역할 순서 '+before[i][1],i,str(before[i][2]),str(p))
+        for i,opts in edits:
+            stage=before[i][1]
+            role=g.get_role(i)
+            if role is None or role.name!=stage or (role.hoist,role.colour.value)!=before[i][3:5]:
+                raise ValueError('역할 변경 감지')
+            manageable(g,role)
+            updated=await role.edit(reason='상단 멤버 표시 설정',**opts)
+            done+=1
+            record('분리 표시·색상 '+role.name,i,f'{role.hoist} {role.colour}',f'{updated.hoist} {updated.colour}')
+        stage='서버 결과 조회'
+        actual={r.id:(r.name,r.position,r.hoist,r.colour.value) for r in await g.fetch_roles()}
+    except Exception as e:
+        reason=str(e) if isinstance(e,ValueError) else type(e).__name__
+        raise ValueError(f'{stage} 처리 중단 • {reason} • 성공 요청 {done}건. 남은 변경 재시도 또는 역할 복원 • {path.name}') from e
+    missed=[r[1] for r in new if r!=before[r[0]] and actual.get(r[0])!=r[1:5]]
+    if missed:
+        raise ValueError('적용 결과 불일치 • '+', '.join(missed)+' • 새로고침 후 확인 • '+path.name)
+    log(f'표시 설정 적용 완료 • 역할 {len(preview)}개')
+    return True
+
+PICK='역할선택'
+TEMPLATES={
+PICK: """# 🎭 __LOCAL_4__ 개인 역할 선택 안내
+함께 사냥할 상단원을 찾거나 관심 있는 소식을 받아볼 수 있도록 내 역할을 골라 주세요.
+
+**⚔️ 주력 사천왕** · 아래 버튼으로 선택
+🔥 지국천왕  💧 다문천왕  🌪️ 광목천왕  ⚡ 증장천왕
+
+**🎮 플레이 스타일** · 본캐사냥, 반자사, 장인기술, 자급자족, 장사, 보스사냥, 육성중
+**🕐 접속 시간** · 오전반, 오후반, 야간반, 새벽반, 주말반
+**🔔 알림** · 공지, 파티 모집, 이벤트, 거래, 업데이트
+
+> 여러 개를 함께 선택할 수 있어요. 이미 가진 역할을 다시 선택하면 해제되고, 선택하지 않은 역할은 그대로 유지됩니다.
+> 알림은 해당 역할이 멘션될 때 사용됩니다. 직책 변경은 운영진에게 문의해 주세요.
+
+👇 사천왕은 버튼으로, 나머지는 아래 세 메뉴에서 선택해 주세요.""",
+'공지사항':"""# 🌙 __LOCAL_4__ 상단에 오신 것을 환영합니다
+안녕하세요. 대방 **카리나**입니다.
+우리 상단은 각자의 속도로 거상을 즐기며 사냥터와 육성 정보를 나누는 소규모 모임입니다. 접속 시간과 음성채팅 참여는 자유예요.
+
+## 처음 오셨다면
+1. 📜 상단규칙을 읽어 주세요.
+2. 서버 닉네임을 게임 본캐릭터 이름으로 바꿔 주세요.
+3. 👋 가입인사에 현재 육성 목표를 남겨 주세요.
+4. 🎭 역할선택에서 사천왕과 플레이 스타일을 골라 주세요.
+
+불편한 점은 운영진에게 개인 메시지로, 상단에 바라는 점은 건의및투표에 남겨 주세요.""",
+'상단규칙':"""# 📜 __LOCAL_4__ 상단 운영규칙
+**01 · 서로 존중하기**
+상대방의 동의 없는 반말과 지나친 장난은 삼가 주세요. 욕설, 비방, 혐오 발언, 이간질을 금지합니다. 과금액이나 육성 속도로 다른 상단원을 평가하지 않습니다.
+
+**02 · 자유로운 참여**
+현실 생활을 우선합니다. 접속 시간, 음성채팅, 공동 사냥 참여는 자율입니다. 새 상단원도 대화에 함께할 수 있도록 배려해 주세요.
+
+**03 · 거래와 나눔**
+아이템 지원이나 할인을 강요하지 않습니다. 현금과 게임 재화 대여를 금지합니다. 거래 전 품목과 수량, 금액을 함께 확인해 주세요.
+
+**04 · 게임 내 매너**
+거상 운영정책을 준수하고 불법 프로그램, 매크로, 고의적인 사냥 방해를 금지합니다. 분쟁이 생기면 운영진에게 중재를 요청해 주세요.
+
+**05 · 디스코드 이용**
+도배와 불필요한 전체 멘션을 삼가 주세요. 동의 없는 녹음, 녹화, 개인정보 및 내부 대화 공유를 금지합니다.
+
+**06 · 휴식과 복귀**
+오래 쉬실 때는 잠시쉬어갑니다 채널이나 운영진에게 알려 주세요. 사전 연락이 없으면 14일에 활동 여부 확인, 30일에 휴면 전환, 60일에 상단 정리를 검토합니다.
+
+**07 · 운영 조치**
+경미한 위반은 안내와 경고를 우선하며 반복 위반은 운영진이 논의합니다. 사기 등 심각한 위반은 즉시 추방될 수 있습니다. 규칙 변경은 공지사항에서 안내합니다.""",
+'가입인사':"""# 👋 가입을 환영합니다
+함께 사냥하고 싶은 분을 찾을 수 있도록 간단히 소개해 주세요. 부담스러운 항목은 비워 두셔도 됩니다.
+```
+게임 닉네임 :
+주력 사천왕 :
+현재 육성 목표 :
+플레이 스타일 :
+주요 접속 시간 :
+음성채팅 참여 여부 :
+한마디 :
+```
+작성 후 🎭 역할선택에서 원하는 역할을 골라 주세요.""",
+'상단원명부':"""# 📋 __LOCAL_4__ 상단 직책 안내
+👑 **대방** · 상단 운영 총괄
+🛡️ **운영진** · 신규 가입 안내, 의견 수렴, 분쟁 중재
+🏯 **도방** · 대방 보좌 및 상단 운영 조율
+📜 **대행수** · 행수 간 협력과 활동 일정 조율
+🪭 **행수** · 상단원 안내와 활동 지원
+💎 **정예상단원** · 장기 활동과 정보 공유
+⚔️ **상단원** · 정식 상단 활동
+🌱 **수습상단원** · 가입 후 적응 기간
+💤 **휴면상단원** · 휴식 중인 상단원
+
+가입 2주 후 정식 전환을 검토합니다. 3개월 이상 함께한 분은 기여도와 신뢰를 고려해 정예상단원으로 선정합니다. 스펙이나 과금액은 평가하지 않습니다.""",
+'건의및투표':"""# 🗳️ 상단에 바라는 점을 들려주세요
+채널 개선, 행사 아이디어, 운영에 관한 의견을 남겨 주세요.
+```
+제목 :
+현재 불편한 점 :
+제안하는 방법 :
+```
+투표 참여는 자유입니다. 개인 갈등이나 공개하기 어려운 내용은 운영진에게 개인 메시지로 전달해 주세요.""",
+'잠시쉬어갑니다':"""# 🌙 잠시 쉬어가셔도 괜찮습니다
+오래 자리를 비울 때 아래 내용을 남겨 주세요. 구체적인 사유는 적지 않으셔도 됩니다.
+```
+게임 닉네임 :
+휴식 예정 기간 :
+복귀 예정일 (미정 가능) :
+전달사항 :
+```
+편히 쉬시고 돌아오시면 운영진에게 알려 주세요."""
+}
+TEXT=TEMPLATES[PICK]
+def post_target(g,key):
+    if g.id!=ID or key not in TEMPLATES: raise ValueError('채널 설정을 확인하세요.')
+    d=read()
+    cs=[c for c in g.text_channels if c.name.replace(' ','').endswith(key)]
+    if len(cs)!=1: raise ValueError('대상 채널이 없거나 중복됩니다 • '+key)
+    c=cs[0]
+    cid,mid=('pickChannel','pickMessage') if key==PICK else ('channel:'+key,'message:'+key)
+    if d.get(mid) and d.get(cid)!=c.id: raise ValueError('저장된 채널과 다릅니다. 기존 게시 위치를 확인하세요.')
+    return c,cid,mid,d.get(mid)
+async def getpost(c,mid,g):
+    if not mid: return None
+    try: m=await c.fetch_message(mid)
+    except discord.NotFound as e:
+        if e.code==10008: return None
+        raise
+    if m.author.id!=g.me.id or m.channel.id!=c.id: raise ValueError('이 봇이 작성한 게시글만 관리할 수 있습니다.')
+    return m
+def size36(s): return len(s.encode('utf-16-le'))//2
+async def post36(g,key,text,mode,pin,view,confirm,emit):
+    c,cid,mid,stored=post_target(g,key)
+    old=await getpost(c,stored,g)
+    if mode=='load':
+        if not old: raise ValueError('등록된 봇 글이 없습니다. 기본안을 검토한 후 게시하세요.')
+        emit('loaded36',(key,old.content))
+        return
+    if mode not in ('save','again','pin'): raise ValueError('작업 확인 필요')
+    if mode=='pin':
+        if not old: raise ValueError('먼저 봇 글을 게시하세요.')
+        text=old.content
+        pin=True
+    elif not text.strip() or size36(text)>2000: raise ValueError('본문은 1~2,000자까지 입력하세요.')
+    if key==PICK and mode!='pin':
+        if not all(allowed(g,read(),n) for n in SELF): raise ValueError('역할 관리 탭에서 자율 역할 및 봇 권한을 확인하세요.')
+        if not old and not stored: raise ValueError('역할 관리 → ② 채널 및 안내 게시로 처음 등록하세요.')
+    if mode=='again' and (key!=PICK or not old): raise ValueError('기존 역할 안내가 있어야 재게시할 수 있습니다.')
+    label='기존 글 고정' if mode=='pin' else '맨 아래 재게시 · 기존 버튼 제거 및 이동 안내로 교체' if mode=='again' else '기존 위치에서 수정' if old else '새 메시지 게시'
+    if mode=='again' and old.pinned: pin=True
+    note='\n사천왕 버튼 4개와 선택 메뉴 3개가 본문 아래에 표시됩니다.' if key==PICK and mode!='pin' else ''
+    if pin: note+='\n채널 고정 목록에 추가합니다.'
+    if not await confirm(f'#{c.name}  ·  {label}{note}\n\n{text}'): return
+    if post_target(g,key)[3]!=stored: raise ValueError('게시 기록 변경 • 다시 확인하세요.')
+    if old:
+        check=await getpost(c,stored,g)
+        if not check or (check.content,check.edited_at,check.pinned)!=(old.content,old.edited_at,old.pinned): raise ValueError('게시글 변경 • 다시 불러오세요.')
+    stamp=datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    backup=Path('posts');backup.mkdir(exist_ok=True)
+    (backup/(stamp+'.json')).write_text(json.dumps(dict(channel=c.id,key=key,previous=stored,before=old.content if old else None,after=text,action=label),ensure_ascii=False),'utf8')
+    opts={'allowed_mentions':discord.AllowedMentions.none()}
+    if key==PICK: opts['view']=view
+    if mode=='pin': msg=old
+    elif old and mode=='save': msg=await old.edit(content=text,**opts)
+    else:
+        msg=await c.send(text,**opts)
+        d=read();d[cid]=c.id;d[mid]=msg.id
+        save(d)
+    emit('log',f'#{c.name} • {label} 완료' if mode!='pin' else '고정 상태 확인 중')
+    if mode=='again':
+        try: await old.edit(content='최신 역할 선택 안내로 이동 → '+msg.jump_url,view=None,allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException: emit('log','새 글 게시 완료 • 이전 버튼은 작동하지 않습니다. 이전 메시지를 확인하세요.')
+    if pin:
+        try:
+            if not msg.pinned: await msg.pin(reason='상단 안내 고정')
+            if mode=='again' and old.pinned: await old.unpin(reason='새 역할 안내로 고정 이전')
+            emit('log','고정 완료 • '+key)
+        except discord.HTTPException: emit('log','글은 유지됩니다. 메시지 고정 권한과 고정 목록을 확인하세요.')
+
+PERSONAL='🔒 PERSONAL ┃ 개인공간'
+ROOMS={'diary':('📖','육성일지','날짜 · 육성 목표 · 사냥터와 경험치 · 획득 재료 · 오늘의 성과 · 다음 목표'),
+       'memo':('📝','개인메모','장수 조합 · 제작 재료 및 보유량 · 구매 계획 · 개인 목표와 참고 링크')}
+def personal_name(m,k):
+    import re
+    slug=re.sub('[^가-힣a-z0-9_-]+','-',m.display_name.lower()).strip('-_')[:36] or 'member'
+    icon,label,_=ROOMS[k]
+    return f'{icon}ㆍ{slug}-{label}'
+def room_key(uid,k): return f'personal:{uid}:{k}'
+def private_acl(g,m=None):
+    access=discord.PermissionOverwrite
+    ov={g.default_role:access(view_channel=False),g.me:access(view_channel=True,send_messages=True,read_message_history=True)}
+    if m: ov[m]=access(view_channel=True,send_messages=True,read_message_history=True)
+    return ov
+def protected(c,g,m=None):
+    ov=c.overwrites
+    if c.overwrites_for(g.default_role).view_channel is not False: return False
+    if any(o.view_channel is True and t.id not in {g.me.id,getattr(m,'id',None)} for t,o in ov.items()): return False
+    return m is None or c.overwrites_for(m).view_channel is True
+def personal_plan(g,ids):
+    if g.id!=ID or not ids: raise ValueError('멤버를 선택하세요.')
+    perms=g.me.guild_permissions
+    if not (perms.manage_roles and perms.manage_channels and perms.view_channel and perms.send_messages and perms.read_message_history):
+        raise ValueError('봇의 채널 관리, 역할 관리, 채널 보기, 메시지 보내기 및 기록 읽기 권한을 확인하세요.')
+    d=read()
+    cats=[c for c in g.categories if c.name==PERSONAL or c.id==d.get('personalCategory')]
+    if len(cats)>1: raise ValueError('개인공간 카테고리가 중복되었습니다.')
+    cat=cats[0] if cats else None
+    if cat and (cat.name!=PERSONAL or not protected(cat,g)): raise ValueError('개인공간 카테고리 이름 또는 비공개 권한을 확인하세요.')
+    if not cat and d.get('personalCategory'): raise ValueError('등록된 개인공간 카테고리를 찾지 못했습니다. 권한을 확인하세요.')
+    taken={c.name for c in cat.channels} if cat else set()
+    ops=[]
+    for uid in dict.fromkeys(ids):
+        m=g.get_member(uid)
+        if not m or m.bot: raise ValueError('멤버 목록을 새로고침하세요.')
+        for k in ROOMS:
+            cid=d.get(room_key(uid,k))
+            c=g.get_channel(cid) if cid else None
+            if cid:
+                if not c or not cat or c.category_id!=cat.id or not protected(c,g,m):
+                    raise ValueError(m.display_name+' • 기존 개인 채널 위치 또는 접근권을 확인하세요.')
+                continue
+            name=personal_name(m,k)
+            if name in taken:
+                name+='-'+str(uid)
+                if name in taken: raise ValueError('같은 이름의 채널이 있습니다. '+name)
+            taken.add(name)
+            ops.append((uid,k,name,m.display_name,m.name))
+    if len(ops)+(len(cat.channels) if cat else 0)>50: raise ValueError('카테고리의 남은 공간이 부족합니다. 인원을 줄이세요.')
+    return cat,ops
+async def make_personal(g,ids,confirm,log):
+    cat,ops=personal_plan(g,ids)
+    if not ops:
+        log('선택한 멤버의 개인공간이 이미 있습니다.')
+        return
+    prompt=('새 카테고리 생성  ' if not cat else '채널 추가  ')+PERSONAL+'\n'
+    prompt+='본인과 봇에게만 보기 허용 · 서버 소유자와 관리자는 접근 가능\n기존 공용 글은 이동하거나 삭제하지 않습니다.\n'
+    prompt+=''.join(f'\n{display} (@{user})  →  {name}' for uid,k,name,display,user in ops)
+    if not await confirm(prompt): return
+    if personal_plan(g,ids)!=(cat,ops): raise ValueError('멤버 또는 채널 변경 • 다시 확인하세요.')
+    if not cat:
+        cat=await g.create_category(PERSONAL,overwrites=private_acl(g),reason='상단 개인공간')
+    d=read();d['personalCategory']=cat.id;save(d)
+    for uid,k,name,display,user in ops:
+        m=g.get_member(uid)
+        if not m or m.bot: raise ValueError('대상 멤버를 찾을 수 없습니다.')
+        c=await g.create_text_channel(name,category=cat,overwrites=private_acl(g,m),
+            topic=ROOMS[k][2]+'  |  서버 소유자·관리자 및 봇 접근 가능',reason='상단원 개인공간')
+        d=read();d[room_key(uid,k)]=c.id;save(d)
+        if not protected(c,g,m): raise ValueError(name+' • 생성된 권한을 확인하세요.')
+        log('비공개 채널 생성 • '+name)
+    log(f'개인공간 생성 완료 • {len(ops)}개 채널')
+
+# Data-only GitHub transport. Never extract arbitrary files or sync application settings.
+import re,hashlib,base64,gzip,io,time,uuid,urllib.request,urllib.error
+SYNC_REPO='Kais563/__LOCAL_2__'
+SYNC_ID=__LOCAL_1__
+SYNC_FILE='contents/__LOCAL_4__/state-v1.json'
+SYNC_LOCAL=Path('sync-local.json')
+BACKUPS=Path('sync-backups')
+class SyncIssue(Exception): pass
+def canonical(obj):
+    return json.dumps(obj,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+def digest(obj): return hashlib.sha256(canonical(obj)).hexdigest()
+def atomic_write(p,b):
+    p.parent.mkdir(parents=True,exist_ok=True)
+    t=p.with_suffix('.'+uuid.uuid4().hex+'.tmp')
+    t.write_bytes(b)
+    t.replace(p)
+def local_info():
+    return json.loads(SYNC_LOCAL.read_text('utf8')) if SYNC_LOCAL.exists() else {}
+def sync_path(n):
+    return n in ('__LOCAL_4__.json','post-drafts.json','staff-history.jsonl','probation.enabled') or bool(re.fullmatch(r'(?:posts/|before-|display-|permissions-)\d{8}-\d{6}-\d{6}\.json',n))
+def check_files(files):
+    if not isinstance(files,dict) or not files: raise SyncIssue('빈 데이터는 저장할 수 없습니다.')
+    for name,s in files.items():
+        if not sync_path(name) or not isinstance(s,str): raise SyncIssue('허용되지 않은 데이터 파일')
+        if re.search(r'github_pat_|gh[pousr]_[a-zA-Z0-9]{15}|[\w-]{22,}\.[\w-]{6,}\.[\w-]{24,}|-----BEGIN .*PRIVATE KEY',s):
+            raise SyncIssue('인증 정보 의심 문자열 발견 • '+name+' 확인 필요')
+        if name=='staff-history.jsonl':
+            for line in s.splitlines():
+                if not isinstance(json.loads(line),dict): raise SyncIssue('작업 기록 형식 오류')
+            continue
+        obj=json.loads(s)
+        if name=='__LOCAL_4__.json' and (not isinstance(obj,dict) or any(type(v)!=int or v<=0 for v in obj.values())): raise SyncIssue('__LOCAL_4__.json 형식 오류')
+        if name=='post-drafts.json' and (not isinstance(obj,dict) or not all(isinstance(v,str) for v in obj.values())): raise SyncIssue('초안 형식 오류')
+    if not json.loads(files.get('__LOCAL_4__.json','{}')): raise SyncIssue('기존 역할·채널 설정이 있는 PC에서 첫 저장을 진행하세요.')
+def snapshot38():
+    paths=list(Path('.').iterdir())+list(Path('posts').glob('*.json'))
+    out={}
+    for p in paths:
+        n=p.as_posix()
+        if sync_path(n) and p.is_file():
+            if p.resolve()!=Path.cwd()/p: raise SyncIssue('링크된 데이터 파일 제외 필요')
+            out[n]=p.read_text('utf-8-sig')
+    return out
+def encode38(files):
+    check_files(files)
+    raw=canonical(files)
+    data=gzip.compress(raw,mtime=0)
+    if len(raw)>18000000 or len(data)>680000: raise SyncIssue('동기화 용량 한도 초과 • 기존 파일은 유지됩니다.')
+    return base64.b64encode(data).decode()
+def decode38(data):
+    with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(data,validate=True))) as z: raw=z.read(18000001)
+    if len(raw)>18000000: raise SyncIssue('백업 용량 초과')
+    files=json.loads(raw)
+    check_files(files)
+    return files
+def backup38(files):
+    if not files: return
+    path=BACKUPS/(datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json')
+    atomic_write(path,canonical(files))
+def replace38(old,files):
+    check_files(files)
+    if snapshot38()!=old: raise SyncIssue('로컬 데이터가 변경됐습니다. 다시 확인하세요.')
+    backup38(old)
+    def install(a,b):
+        for n,s in b.items():
+            p=Path(n)
+            if not sync_path(n) or p.resolve()!=Path.cwd()/p: raise SyncIssue('대상 경로 오류')
+            if a.get(n)!=s: atomic_write(p,s.encode())
+        for n in a.keys()-b.keys(): Path(n).unlink(missing_ok=True)
+    try: install(old,files)
+    except Exception:
+        install(snapshot38(),old)
+        raise
+class SyncAPI:
+    def __init__(self,token):
+        self.token=token
+    def call(self,path='',body=None,missing=False):
+        class StopRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self,*args): return None
+        url='https://api.github.com/repos/'+SYNC_REPO+('/'+path if path else '')
+        diagnostic=path in ('@user','@list')
+        if diagnostic:
+            if body: raise SyncIssue('진단 중 쓰기 차단')
+            url='https://api.github.com/user'+('/repos?visibility=private&per_page=100' if path=='@list' else '')
+        req=urllib.request.Request(url,headers={'Authorization':'Bearer '+self.token,'User-Agent':'GeosangDataSync','Accept':'application/vnd.github+json','Content-Type':'application/json','Cache-Control':'no-cache'},data=canonical(body) if body else None,method='PUT' if body else 'GET')
+        try:
+            with urllib.request.build_opener(StopRedirect).open(req,timeout=15) as response:
+                return json.loads(response.read(2000000))
+        except urllib.error.HTTPError as e:
+            if missing and e.code==404:return None
+            if e.code in (409,422): raise SyncIssue('다른 PC의 변경 감지 • 업로드 중단')
+            if e.code==401: raise SyncIssue('GitHub 401 • 인증 실패. 데이터 토큰 값과 만료 여부를 확인하세요.')
+            if diagnostic: raise SyncIssue(f'저장소 조회 실패 404 • 추가 진단 요청도 실패했습니다 (HTTP {e.code}).')
+            if not path and e.code==404:
+                account=self.call('@user').get('login','').lower()
+                if account!='kais563': raise SyncIssue('저장소 조회 실패 404 • 토큰 인증 계정이 Kais563과 다릅니다.')
+                repos=self.call('@list')
+                for repo in repos:
+                    if repo.get('id')==SYNC_ID and repo.get('full_name','').lower()==SYNC_REPO.lower():
+                        return repo
+                if len(repos)>=100: raise SyncIssue('저장소 조회 실패 404 • Kais563 인증 성공, 비공개 목록 첫 100개에서 데이터 저장소 미확인')
+                if any(x.get('full_name','').lower()==(SYNC_REPO.lower().removesuffix('-data')) for x in repos):
+                    raise SyncIssue('저장소 조회 실패 404 • Kais563 인증 성공. 업데이트 저장소는 보이지만 데이터 저장소는 보이지 않습니다.')
+                raise SyncIssue('저장소 조회 실패 404 • Kais563 인증 성공. 이 토큰의 비공개 목록에 데이터 저장소가 없습니다.')
+            if not path:
+                raise SyncIssue(f'GitHub {e.code} • 저장소 조회 실패. 토큰의 Repository access에서 Kais563/__LOCAL_2__ 선택 여부를 확인하세요.')
+            stage='쓰기' if body else '읽기'
+            raise SyncIssue(f'GitHub {e.code} • 저장소 조회 성공, 파일 {stage} 실패. main 브랜치와 Contents → Read and write 권한을 확인하세요.')
+    def verify(self):
+        r=self.call()
+        if r.get('id')!=SYNC_ID or r.get('private') is not True or r.get('visibility')!='private' or r.get('default_branch')!='main': raise SyncIssue('지정된 비공개 데이터 저장소 main이 아닙니다. 전송 차단')
+    def get(self):
+        self.verify()
+        r=self.call(SYNC_FILE+'?ref=main',missing=True)
+        if r is None:
+            self.call('contents?ref=main')
+            return None,None
+        doc=json.loads(base64.b64decode(r['content']))
+        if doc.get('server')!=ID or doc.get('format')!=1: raise SyncIssue('데이터 서버 불일치')
+        return r['sha'],doc
+    def put(self,sha,doc):
+        self.verify()
+        payload=dict(message='__LOCAL_4__ data sync',branch='main',content=base64.b64encode(canonical(doc)).decode())
+        if sha:payload['sha']=sha
+        return self.call(SYNC_FILE,payload)['content']['sha']
+
+def sync38(api,mode,offline,device):
+    sha,doc=api.get()
+    if mode=='test': return '비공개 저장소 읽기 성공 • '+('기존 데이터 있음' if doc else '첫 저장 대기')+' • 쓰기는 저장 시 확인',False,0
+    info=local_info()
+    old=snapshot38()
+    now=int(time.time())
+    if doc and doc.get('owner') not in ('',device) and doc['until']>now:
+        raise SyncIssue('다른 PC가 사용 중입니다. 기존 PC에서 저장 후 종료하세요.')
+    if not doc and mode!='first':raise SyncIssue('서버 데이터 없음 • 기존 PC에서 첫 저장을 진행하세요.')
+    if doc and mode=='first':raise SyncIssue('이미 저장된 데이터가 있습니다. 불러오기를 사용하세요.')
+    local=digest(old)
+    remote=decode38(doc['data']) if doc else None
+    cloud=digest(remote) if doc else None
+    if doc and cloud!=doc['hash']:raise SyncIssue('백업 검증 실패')
+    base=info.get('base')
+    if mode=='pull': target=remote
+    elif not doc or local==cloud: target=old
+    elif not base: raise SyncIssue('첫 연결 • 기존 데이터를 불러오세요.')
+    elif local==base: target=remote
+    elif cloud==base: target=old
+    else: raise SyncIssue('양쪽 변경 충돌 • 자동 저장 중지. 로컬 백업 후 불러오기로 해결하세요.')
+    changed=target!=old
+    if changed and not offline: raise SyncIssue('다른 PC에서 변경됨 • 연결 종료 후 동기화하세요.')
+    packed=encode38(target)
+    if old!=snapshot38(): raise SyncIssue('작업 중 변경 감지 • 다시 시도하세요.')
+    h=digest(target)
+    release=mode=='release'
+    until=0 if release else now+720
+    if not release and doc and doc['owner']==device and doc['until']>now+420 and h==cloud:
+        until=doc['until']
+    else:
+        if doc and cloud!=h: backup38(remote)
+        api.put(sha,dict(format=1,server=ID,owner='' if release else device,until=until,hash=h,data=packed))
+    if changed: replace38(old,target)
+    stamp=datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    atomic_write(SYNC_LOCAL,canonical(dict(base=h,last=stamp)))
+    return ('저장 및 사용권 반환' if release else '다운로드 완료' if changed else '저장 완료' if h!=cloud else '동기화 확인')+f' • {len(target)}개 파일 • '+stamp,changed,until

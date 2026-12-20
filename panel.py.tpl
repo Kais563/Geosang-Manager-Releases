@@ -1,0 +1,1249 @@
+import sys,json
+import discord, guild
+from pathlib import Path
+
+RELEASE_REPO='Kais563/Geosang-Manager-Releases'
+RELEASE_ID=1504492292
+def download391(ver,M):
+    import urllib.request,io,zipfile,hashlib,base64
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self,*args): return None
+    opener=urllib.request.build_opener(NoRedirect)
+    def fetch(path):
+        req=urllib.request.Request('https://api.github.com/repos/'+RELEASE_REPO+path,
+            headers={'Accept':'application/vnd.github+json','User-Agent':'GuildManagerUpdater','Cache-Control':'no-cache'})
+        with opener.open(req,timeout=20) as resp:
+            return json.loads(resp.read(1500000))
+    repo=fetch('')
+    if not RELEASE_ID or repo['id']!=RELEASE_ID or repo['full_name']!=RELEASE_REPO or repo['private'] is not False:
+        raise ValueError('배포 저장소 불일치')
+    commit=fetch('/commits/main')['sha']
+    if len(commit)!=40 or not all(x in '0123456789abcdef' for x in commit): raise ValueError()
+    def file(name):
+        result=fetch('/contents/'+name+'?ref='+commit)
+        if result['type']!='file' or result['encoding']!='base64': raise ValueError()
+        return base64.b64decode(result['content'])
+    m=json.loads(file('manifest.json'))
+    if m['app']!='guild-manager-public' or m['format']!=1 or set(m['sha256'])!=set(M.FILES): raise ValueError()
+    if M.number(m['version'])<=M.number(ver):
+        return '최신 버전 확인 완료 • '+m['version'],None
+    mapping=[str(guild.ID),str(guild.SYNC_ID),guild.SYNC_REPO.split('/')[-1],
+             guild.SYNC_REPO.split('/')[-1].lower(),'__LOCAL_4__','__LOCAL_5__']
+    buf=io.BytesIO()
+    with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z:
+        for n in M.FILES:
+            b=file(n+'.tpl')
+            if hashlib.sha256(b).hexdigest()!=m['sha256'][n]: raise ValueError()
+            s=b.decode('utf8')
+            for j,value in enumerate(mapping):
+                s=s.replace('__LOCAL_%d__'%j,value)
+            if any(('__LOCAL_%d__'%k) in s for k in range(10)): raise ValueError()
+            b=s.encode('utf8')
+            compile(b,n,'exec')
+            m['sha256'][n]=hashlib.sha256(b).hexdigest()
+            z.writestr(n,b)
+        m['app']='__LOCAL_4__-'+str(guild.ID)
+        z.writestr('manifest.json',json.dumps(m))
+    return '새 버전 '+m['version'],buf.getvalue()
+
+def report(g):
+    me = g.me
+    p = me.guild_permissions
+    lines = [f'{g.name} | 서버 기본 권한']
+    for key, label in [('administrator','관리자'),('view_channel','채널 보기'),('manage_channels','채널 관리'),('manage_roles','역할 관리'),('send_messages','메시지 보내기')]:
+        lines.append(label + (' O' if getattr(p,key) else ' X'))
+    lines.append('각 채널에서 봇에게 적용되는 권한')
+    for category, channels in g.by_category():
+        lines.append(f'\n[{category.name if category else "미분류"}]')
+        for c in channels:
+            perms = c.permissions_for(me)
+            lines.append(f'{c.name} ({c.type}) | 보기 {"O" if perms.view_channel else "X"} / 관리 {"O" if perms.manage_channels else "X"}')
+    return '\n'.join(lines)
+
+import asyncio, threading, queue
+import tkinter as tk
+from tkinter import ttk, messagebox
+from tkinter.scrolledtext import ScrolledText
+import win32cred as vault
+
+KEY='Geosang.BotCheck.Discord'
+def save(value):
+    vault.CredWrite(dict(Type=vault.CRED_TYPE_GENERIC,TargetName=KEY,UserName='GeosangBot',
+        CredentialBlob=value,Persist=vault.CRED_PERSIST_LOCAL_MACHINE),0)
+
+def load():
+    blob=vault.CredRead(KEY,vault.CRED_TYPE_GENERIC,0)['CredentialBlob']
+    return blob.decode('utf-16le') if isinstance(blob,bytes) else blob
+
+events=queue.Queue()
+stop=threading.Event()
+def snapshot_for(g):
+    groups=[]
+    for cat,items in g.by_category():
+        rows=[]
+        for c in items:
+            p=c.permissions_for(g.me)
+            typ=str(c.type)
+            rows.append((c.name,{'text':'텍스트','voice':'음성','forum':'포럼','news':'공지','stage_voice':'스테이지'}.get(typ,typ),p.view_channel,p.manage_channels))
+        groups.append((cat.name if cat else '미분류',rows))
+    try: d=guild.read()
+    except Exception: return groups,['설정 파일 확인 필요']*4,'__LOCAL_4__.json을 확인하세요.'
+    count=sum(guild.similar(g,n) for n in guild.STAFF)
+    post='선택 안내 게시 기록 있음' if d.get('pickMessage') and g.get_channel(d.get('pickChannel',0)) else '선택 안내 미게시'
+    return groups,guild.summary(g,d),post+f'     ·     직책 {count} / {len(guild.STAFF)}  (운영진 지정)'
+
+def worker(token,commands):
+    async def run(members=True):
+        client=discord.Client(intents=discord.Intents(guilds=True,members=members))
+        view=guild.Picker()
+        client.add_view(view)
+        unified=guild.Unified(view.lock)
+        client.add_view(unified)
+        lock=asyncio.Lock()
+        def view35(g,force=False):
+            events.put(('view35',(guild.display_roles(g),guild.display_members(g) if members else None,force)))
+        def refresh(g):
+            view35(g)
+            events.put(('members',guild.roster(g) if members else None))
+        async def confirm(prompt):
+            response=queue.Queue()
+            events.put(('confirm',(prompt,response)))
+            while response.empty():
+                if stop.is_set(): return False
+                await asyncio.sleep(.1)
+            return response.get() and not stop.is_set()
+        async def personnel(g,cmd):
+            op,*args=cmd
+            if op=='view35':
+                view35(g,True)
+                return
+            if op=='retry39':
+                old,wanted=args
+                live=guild.display_roles(g)
+                if not guild.retry39(old,wanted,live):
+                    raise ValueError('다른 변경이 감지되었습니다. 역할을 새로고침하세요.')
+                args=[live,wanted]
+                op='display35'
+            if op=='display35':
+                async with lock:
+                    applied=await guild.set_display(g,*args,confirm,lambda msg:events.put(('log',msg)))
+                if not applied: return
+                await asyncio.sleep(.7)
+                view35(g,True)
+                return
+            if op=='list':
+                if not members: raise ValueError('Server Members Intent 활성화 후 다시 연결하세요.')
+                events.put(('members',guild.roster(g)))
+                return
+            if op=='title':
+                if not members: raise ValueError('멤버 조회를 먼저 활성화하세요.')
+                async with lock: await guild.assign(g,*args,confirm)
+            elif op=='paint':
+                name,hexval=args
+                r=guild.known(g,name)
+                guild.manageable(g,r)
+                color=discord.Colour(int(hexval[1:],16))
+                if await confirm(f'{name} 색상 변경\n{r.colour} → {hexval}'):
+                    cur=guild.known(g,name)
+                    if cur.id!=r.id or cur.colour!=r.colour: raise ValueError('역할이 바뀌었습니다.')
+                    await cur.edit(colour=color,reason='상단 역할 색상')
+                    guild.record('역할 색상',r.id,str(r.colour),hexval)
+            elif op=='private':
+                await guild.private(g,confirm)
+            elif op=='auto':
+                if guild.AUTO.exists():
+                    if await confirm('신규 가입자 자동 지정을 끌까요?'): guild.AUTO.unlink()
+                else:
+                    if not members: raise ValueError('Server Members Intent 활성화 후 다시 연결하세요.')
+                    r=guild.known(g,guild.TRAINEE)
+                    guild.manageable(g,r)
+                    if not guild.safe(g,r) or guild.read().get(r.name)!=r.id:
+                        raise ValueError('앱에서 생성한 별도 권한 없는 수습상단원만 사용할 수 있습니다.')
+                    key=guild.rolekey(g,r)
+                    if await confirm('봇 실행 중 새로 가입하는 멤버에게 수습상단원을 지정할까요?\n기존 멤버, 봇, 직책 보유자는 제외됩니다.'):
+                        guild.AUTO.write_text(json.dumps(key),'utf8')
+            await asyncio.sleep(.5)
+            refresh(g)
+            events.put(('audit',None))
+        @client.event
+        async def on_member_join(member):
+            if member.guild.id!=guild.ID or member.bot: return
+            if guild.AUTO.exists():
+                try:
+                    async with lock: await guild.assign(member.guild,member.id,guild.TRAINEE,confirm,True)
+                except Exception as e:
+                    events.put(('log','자동 지정 보류 • '+(str(e) if isinstance(e,ValueError) else type(e).__name__)))
+                events.put(('audit',None))
+            refresh(member.guild)
+        @client.event
+        async def on_member_update(before,after):
+            if after.guild.id==guild.ID: refresh(after.guild)
+        @client.event
+        async def on_member_remove(member):
+            if member.guild.id==guild.ID: refresh(member.guild)
+        async def action(mode):
+            g=client.get_guild(guild.ID)
+            if not client.is_ready() or not g: raise ValueError('__LOCAL_4__ 서버 연결을 확인하세요.')
+            if isinstance(mode,tuple) and mode[0] in ('post36','personal'):
+                async def postconfirm(prompt):
+                    response=queue.Queue()
+                    events.put(('confirm36',(prompt,response)))
+                    while response.empty():
+                        if stop.is_set(): return False
+                        await asyncio.sleep(.1)
+                    return response.get() and not stop.is_set()
+                try:
+                    if mode[0]=='personal':
+                        if not members: raise ValueError('Server Members Intent를 켜고 다시 연결하세요.')
+                        try:
+                            await guild.make_personal(g,mode[1],postconfirm,lambda msg:events.put(('log',msg)))
+                        except discord.Forbidden:
+                            raise ValueError('채널 생성 및 권한 관리 권한을 확인하세요.')
+                        finally:
+                            refresh(g)
+                            events.put(('snapshot',snapshot_for(g)))
+                        return
+                    await guild.post36(g,*mode[1:],unified,postconfirm,lambda k,x:events.put((k,x)))
+                except discord.Forbidden:
+                    raise ValueError('대상 채널에서 봇의 보기, 기록 읽기, 보내기 권한을 확인하세요.')
+                events.put(('snapshot',snapshot_for(g)))
+                return
+            if isinstance(mode,tuple): return await personnel(g,mode)
+            if mode=='check':
+                events.put(('snapshot',snapshot_for(g)))
+                events.put(('log','채널과 역할을 새로고침했습니다.'))
+                return
+            if mode=='picker':
+                d=guild.read()
+                ch=g.get_channel(d.get('pickChannel',0))
+                if ch and d.get('pickMessage') and ch in guild.channels(g):
+                    try: await ch.fetch_message(d['pickMessage'])
+                    except discord.NotFound:
+                        d.pop('pickMessage')
+                        guild.save(d)
+                    except discord.Forbidden: pass
+            ops=guild.plan(g,mode)
+            if not ops:
+                events.put(('log','추가할 항목이 없습니다. 이미 생성되었거나 게시 기록이 있습니다.'))
+                return
+            prompt=guild.preview(g,ops)
+            response=queue.Queue()
+            events.put(('confirm',(prompt,response)))
+            while response.empty():
+                if stop.is_set(): return
+                await asyncio.sleep(.1)
+            if response.get() and not stop.is_set():
+                await guild.apply(g,mode,ops,unified if mode=="picker" else view,lambda x:events.put(('log',x)))
+                await asyncio.sleep(.8)
+                view35(g)
+                events.put(('snapshot',snapshot_for(g)))
+                events.put(('log','적용 완료 • '+mode))
+                if any(k=='role' for k,_,_ in ops):
+                    original=guild.display_roles(g)
+                    proposal=guild.plan39(original,'sort')
+                    if proposal!=original:
+                        async with lock:
+                            if await guild.set_display(g,original,proposal,confirm,lambda msg:events.put(('log',msg))):
+                                await asyncio.sleep(.7)
+                                view35(g,True)
+        @client.event
+        async def on_ready():
+            events.put(('ready',bool(client.get_guild(guild.ID))))
+            for g in client.guilds:
+                if g.id!=guild.ID: continue
+                if g.unavailable or not g.me:
+                    events.put(('log','서버 정보를 아직 받을 수 없습니다.'))
+                    continue
+                events.put(('snapshot',snapshot_for(g)))
+                refresh(g)
+                data=report(g)
+                path=Path(f'channels-{g.id}.txt')
+                try:
+                    path.write_text(data,encoding='utf-8-sig')
+                    data+='\n저장 완료  '+path.name
+                except OSError:
+                    data+='\n파일 저장 실패 • 폴더 쓰기 권한 확인'
+                events.put(('log',data.splitlines()[-1]))
+        @client.event
+        async def on_resumed():
+            await on_ready()
+        @client.event
+        async def on_disconnect():
+            events.put(('status','연결 끊김 • 재연결 대기'))
+        async with client:
+            task=asyncio.create_task(client.start(token))
+            while not task.done():
+                if stop.is_set():
+                    task.cancel()
+                    break
+                if not commands.empty():
+                    try: await action(commands.get())
+                    except Exception as e:
+                        if isinstance(e,ValueError) and 'display-' in str(e):
+                            events.put(('role_error39',str(e)))
+                        events.put(('log','작업 중단 • '+(str(e) if isinstance(e,ValueError) else type(e).__name__+' '+str(getattr(e,'code','')))+' • 이미 완료된 변경은 유지됩니다.'))
+                    finally: events.put(('done',None))
+                await asyncio.sleep(.2)
+            await task
+    msg='연결 종료'
+    try:
+        try:
+            asyncio.run(run())
+        except discord.PrivilegedIntentsRequired:
+            if not stop.is_set():
+                events.put(('log','멤버 조회 비활성 • 일반 연결로 전환합니다.'))
+                asyncio.run(run(False))
+    except asyncio.CancelledError:
+        pass
+    except discord.LoginFailure:
+        msg='인증 실패 • Bot 메뉴의 토큰을 다시 붙여넣으세요.'
+    except Exception as e:
+        msg='연결 오류 • '+type(e).__name__
+    finally:
+        events.put(('end',msg))
+
+def main():
+    root=tk.Tk()
+    root.title('상단_관리인   |   __LOCAL_4__ 관리 2.0')
+    root.geometry('760x650')
+    root.minsize(690,490)
+    root.option_add('*Font','{Malgun Gothic} 10')
+    import manager as M, time
+    from datetime import datetime
+    version=M.config()['current']
+    bg='#101620'; surface='#1b2535'; accent='#65e1bd'; fg='#eef4ff'; muted='#a8b9d3'
+    root.configure(bg=bg)
+    style=ttk.Style(root)
+    style.theme_use('clam')
+    style.configure('.',background=bg,foreground=fg,font=('Malgun Gothic',10),bordercolor=bg,lightcolor=bg,darkcolor=bg)
+    style.configure('TButton',padding=(10,7),background='#293951',borderwidth=0)
+    style.map('TButton',background=[('disabled','#202b3a'),('pressed','#244a63'),('active','#375477')],foreground=[('disabled','#8796ab')])
+    style.configure('TEntry',fieldbackground=surface,foreground=fg,insertcolor=fg,padding=6)
+    style.map('TEntry',fieldbackground=[('disabled',surface)])
+    style.map('TCheckbutton',background=[('active',bg)],foreground=[('disabled',muted)])
+    style.configure('TNotebook',borderwidth=0)
+    style.configure('TNotebook.Tab',padding=(4,8),background=surface,foreground=muted)
+    style.map('TNotebook.Tab',background=[('selected','#254643')],foreground=[('selected',accent)])
+    style.configure('Treeview',background=surface,fieldbackground=surface,foreground=fg,rowheight=33)
+    style.configure('Treeview.Heading',background='#28374e',foreground=fg,padding=6)
+    style.map('Treeview',background=[('selected','#345575')])
+    shell=ttk.Frame(root,padding=18)
+    shell.pack(fill='both',expand=True)
+    head=ttk.Frame(shell)
+    head.pack(fill='x')
+    ttk.Label(head,text='__LOCAL_4__   /   상단 관리인',font=('Malgun Gothic',17,'bold')).pack(side='left')
+    ttk.Button(head,text='트레이로',command=lambda:root.withdraw()).pack(side='right')
+    ttk.Label(head,text='설치 버전   '+version+'     ',foreground=muted).pack(side='right')
+    status=tk.StringVar(value='연결 설정에서 봇 토큰을 등록하세요.')
+    gitstate=tk.StringVar(value='확인 전')
+    latest=tk.StringVar(value='—')
+    auto_state=tk.StringVar()
+    def autolabel():
+        auto_state.set('자동 업데이트   '+('켜짐 · 10분 간격' if M.config().get('github') else '꺼짐'))
+    autolabel()
+    strip=ttk.Frame(shell)
+    strip.pack(fill='x',pady=(14,12))
+    def tile(parent,i,key,var):
+        parent.columnconfigure(i,weight=1,uniform='tiles')
+        f=tk.Frame(parent,bg=surface,padx=13,pady=10)
+        f.grid(row=0,column=i,sticky='nsew',padx=3)
+        tk.Label(f,text=key,bg=surface,fg=muted,anchor='w').pack(fill='x')
+        t=tk.Label(f,textvariable=var,bg=surface,fg=accent,anchor='w',justify='left',font=('Malgun Gothic',11,'bold'))
+        t.pack(fill='x')
+        f.bind('<Configure>',lambda e:t.configure(wraplength=max(120,e.width-30)))
+    tile(strip,0,'Discord',status)
+    tile(strip,1,'GitHub',gitstate)
+    tile(strip,2,'저장소 버전',latest)
+    notice=tk.StringVar(value='변경 사항은 미리보기에서 승인한 뒤 적용됩니다.')
+    ttk.Label(shell,textvariable=notice,foreground=muted,wraplength=730).pack(side='bottom',fill='x',pady=(9,0))
+    book=ttk.Notebook(shell)
+    book.pack(fill='both',expand=True)
+    def tab(title):
+        p=ttk.Frame(book,padding=(4,14))
+        book.add(p,text=title)
+        return p
+    channels=tab('채널 현황')
+    personal=tab('개인공간')
+    roles=tab('역할 관리')
+    box=tab('연결 설정')
+    updates=tab('업데이트')
+    history=tab('작업 기록')
+    def caption(p,s):
+        ttk.Label(p,text=s,foreground=muted,wraplength=710).pack(anchor='w',pady=(4,9))
+    counts=tk.StringVar(value='서버 연결 대기 중')
+    ttk.Label(channels,textvariable=counts,font=('Malgun Gothic',11,'bold')).pack(anchor='w')
+    channelbar=ttk.Frame(channels)
+    channelbar.pack(fill='x',pady=9)
+    search=tk.StringVar()
+    ttk.Label(channelbar,text='검색  ').pack(side='left')
+    ttk.Entry(channelbar,textvariable=search,width=18).pack(side='left')
+    restricted=tk.BooleanVar()
+    ttk.Checkbutton(channelbar,text='권한 제한만',variable=restricted).pack(side='left',padx=8)
+    frame=ttk.Frame(channels)
+    frame.pack(fill='both',expand=True)
+    tree=ttk.Treeview(frame,columns=('type','view','edit'),selectmode='browse')
+    scroll=ttk.Scrollbar(frame,command=tree.yview)
+    scroll.pack(side='right',fill='y')
+    tree.configure(yscrollcommand=scroll.set)
+    tree.pack(fill='both',expand=True)
+    for ident,name,w in [('#0','카테고리 / 채널',380),('type','유형',100),('view','봇 보기',95),('edit','봇 관리',95)]:
+        tree.heading(ident,text=name)
+        tree.column(ident,width=w,anchor='w' if ident=='#0' else 'center')
+    tree.tag_configure('group',foreground=accent)
+    tree.tag_configure('limit',foreground='#ffc67d')
+    snapshot=[]
+    def draw(*args):
+        tree.delete(*tree.get_children())
+        q=search.get().strip().casefold()
+        for title,rows in snapshot:
+            subset=[r for r in rows if q in (title+' '+r[0]).casefold() and (not restricted.get() or not all(r[2:]))]
+            if not subset and (q or restricted.get()): continue
+            parent=tree.insert('','end',text=title+'   ·   '+str(len(subset)),open=True,tags=('group',))
+            for name,typ,v,m in subset:
+                tree.insert(parent,'end',text=name,values=(typ,'가능' if v else '제한','가능' if m else '제한'),tags=() if v and m else ('limit',))
+    search.trace_add('write',draw)
+    restricted.trace_add('write',draw)
+    caption(roles,'① 자율 역할을 만든 후 ② 전용 채널에 선택 안내를 게시하세요. 직책은 선택 사항이며 권한이 부여되지 않습니다.')
+    flags=[]
+    for i,name in enumerate(guild.GROUPS):
+        v=tk.StringVar(value='연결 대기')
+        flags.append(v)
+        r=tk.Frame(roles,bg=surface,padx=16,pady=10)
+        r.pack(fill='x',pady=3)
+        tk.Label(r,text=name,bg=surface,fg=['#ffa284','#76cdff','#80e6c3','#f5d67c'][i],font=('Malgun Gothic',12,'bold')).pack(side='left')
+        tk.Label(r,textvariable=v,bg=surface,fg=fg).pack(side='right')
+    posted=tk.StringVar(value='게시 기록 확인 대기')
+    ttk.Label(roles,textvariable=posted,foreground=muted).pack(anchor='w',pady=9)
+    rolebar=ttk.Frame(roles)
+    rolebar.pack(fill='x')
+    def display(data):
+        groups,states,post=data
+        snapshot[:]=groups
+        rows=[r for _,ls in groups for r in ls]
+        counts.set(f'채널 {len(rows)}개     관리 가능 {sum(r[3] for r in rows)}개     음성 {sum(r[1]=="음성" for r in rows)}개     ·     '+time.strftime('%H:%M:%S'))
+        for var,val in zip(flags,states): var.set(val)
+        posted.set(post)
+        draw()
+    caption(box,'Discord 봇 토큰   ·   GitHub 토큰은 업데이트 탭에서 관리하세요.')
+    row=ttk.Frame(box)
+    row.pack(fill='x')
+    entry=ttk.Entry(row,show='●',exportselection=False)
+    entry.pack(side='left',fill='x',expand=True,ipady=4)
+    show=tk.BooleanVar()
+    remember=tk.BooleanVar()
+    def paste(event=None):
+        try:
+            t=root.clipboard_get().strip()
+            if not t or any(c.isspace() for c in t):
+                raise ValueError()
+            entry.delete(0,'end')
+            entry.insert(0,t)
+            status.set('붙여넣기 완료 • 연결하기를 누르세요.')
+        except (tk.TclError,ValueError):
+            status.set('토큰 한 줄만 다시 복사해 주세요.')
+        return 'break'
+    entry.bind('<<Paste>>',paste)
+    entry.bind('<Button-3>',paste)
+    pb=ttk.Button(row,text='붙여넣기',command=paste)
+    pb.pack(side='left',padx=6)
+    reveal=ttk.Checkbutton(row,text='표시',variable=show,command=lambda:entry.configure(show='' if show.get() else '●'))
+    reveal.pack(side='left')
+    check=ttk.Checkbutton(box,text='이 Windows 계정에 저장하고 다음 실행부터 자동 연결',variable=remember)
+    check.pack(anchor='w',pady=10)
+    actions=ttk.Frame(box)
+    actions.pack(fill='x')
+    commands=queue.Queue()
+    pending=None
+    busy=False
+    def lock(flag):
+        nonlocal busy
+        busy=flag
+        for w in (entry,pb,reveal,check,connect):
+            w.configure(state='disabled' if flag else 'normal')
+        disconnect.configure(state='normal' if flag else 'disabled')
+    def begin(t=None):
+        nonlocal pending
+        if busy or changing or syncbusy: return
+        if flag38.exists() and leased<=time.time():
+            book.select(cloudtab)
+            return log('먼저 지금 동기화를 눌러 이 PC의 사용권을 확인하세요.')
+        manual=t is None
+        if manual: t=entry.get().strip()
+        if not t or any(c.isspace() for c in t):
+            status.set('봇 토큰을 확인하세요.')
+            return
+        pending=t if manual and remember.get() else None
+        show.set(False)
+        entry.configure(show='●')
+        entry.delete(0,'end')
+        stop.clear()
+        lock(True)
+        status.set('Discord 연결 중…')
+        threading.Thread(target=worker,args=(t,commands),daemon=True).start()
+    def halt():
+        nonlocal pending
+        pending=None
+        stop.set()
+        status.set('연결 종료 중…')
+    def forget():
+        nonlocal pending
+        pending=None
+        remember.set(False)
+        try:
+            vault.CredDelete(KEY,vault.CRED_TYPE_GENERIC,0)
+            log('저장된 토큰 삭제 완료 • 현재 연결은 유지됩니다.')
+        except Exception as e:
+            log('저장된 토큰이 없습니다.' if getattr(e,'winerror',0)==1168 else '자격 증명 삭제 실패')
+    connect=ttk.Button(actions,text='연결하기',command=begin)
+    connect.pack(side='left')
+    disconnect=ttk.Button(actions,text='연결 종료',command=halt,state='disabled')
+    disconnect.pack(side='left',padx=6)
+    ttk.Button(actions,text='저장 토큰 삭제',command=forget).pack(side='right')
+    caption(history,'현재 실행 중 발생한 이벤트입니다. 최신 연결 상태는 상단에서 확인하세요.')
+    out=ScrolledText(history,wrap='word',state='disabled',relief='flat',bg=surface,fg=fg,padx=12,pady=10)
+    out.pack(fill='both',expand=True)
+    def log(s):
+        notice.set(s.splitlines()[0][:95])
+        out.configure(state='normal')
+        out.insert('end',time.strftime('%H:%M:%S   ')+s+'\n\n')
+        out.see('end')
+        out.configure(state='disabled')
+    buttons=[]
+    def enable(flag):
+        for w in buttons: w.configure(state='normal' if flag else 'disabled')
+    def request(key):
+        nonlocal active
+        if active or changing or syncbusy: return log("동기화 또는 작업 완료 후 다시 시도하세요.")
+        enable(False)
+        active=True
+        commands.put(key)
+    for parent,label,key in [(rolebar,'① 자율 역할 생성','roles'),(rolebar,'② 채널 및 안내 게시','picker'),(rolebar,'도방·대행수·행수','officers'),(rolebar,'전체 직책 생성','staff'),(rolebar,'새로고침','check'),(channelbar,'채널 정리 미리보기','channels'),(channelbar,'새로고침','check')]:
+        w=ttk.Button(parent,text=label,command=lambda k=key:request(k),state='disabled')
+        w.pack(side='left' if parent==rolebar else 'right',padx=3)
+        buttons.append(w)
+    from tkinter import colorchooser
+    people=tab('멤버')
+    manage=tab('직책 설정')
+    memberstate=tk.StringVar(value='연결 대기')
+    ttk.Label(people,textvariable=memberstate,foreground=accent,wraplength=730).pack(anchor='w')
+    top=ttk.Frame(people)
+    top.pack(fill='x',pady=6)
+    query=tk.StringVar()
+    ttk.Entry(top,width=18,textvariable=query).pack(side='left')
+    ttk.Label(top,text='  이름 검색').pack(side='left')
+    def opbutton(parent,title,call):
+        b=ttk.Button(parent,text=title,command=call,state='disabled')
+        b.pack(side='right',padx=3)
+        buttons.append(b)
+    caption(personal,'멤버 한 명당 육성일지와 개인메모를 별도 생성합니다. 서버 소유자·관리자와 봇은 접근할 수 있습니다.')
+    pbar=ttk.Frame(personal)
+    pbar.pack(side='bottom',fill='x',pady=8)
+    memberbox=ttk.Frame(personal)
+    memberbox.pack(fill='both',expand=True)
+    ptree=ttk.Treeview(memberbox,show='headings',columns=('n','id','diary','memo'),height=6,selectmode='extended')
+    for k,t in [('n','닉네임'),('id','계정'),('diary','육성일지'),('memo','개인메모')]:
+        ptree.heading(k,text=t)
+        ptree.column(k,width=170)
+    sb37=ttk.Scrollbar(memberbox,command=ptree.yview)
+    ptree.configure(yscrollcommand=sb37.set)
+    sb37.pack(side='right',fill='y')
+    ptree.pack(fill='both',expand=True)
+    pstatus=tk.StringVar(value='연결 대기')
+    ttk.Label(pbar,textvariable=pstatus).pack(side='left')
+    def fill37(data):
+        selection=ptree.selection()
+        ptree.delete(*ptree.get_children())
+        try: d=guild.read()
+        except Exception: d={}
+        for uid,n,user,_,_,bot in data or []:
+            if bot: continue
+            ptree.insert('','end',iid=uid,values=(n,user,*['등록됨' if d.get(guild.room_key(uid,k)) else '미등록' for k in guild.ROOMS]))
+        for uid in selection:
+            if ptree.exists(uid): ptree.selection_add(uid)
+        pstatus.set('Ctrl로 여러 명 선택 가능' if data else '멤버 조회 연결 필요')
+    def start37():
+        ids=[int(i) for i in ptree.selection()]
+        if not ids: return log('개인공간을 만들 멤버를 선택하세요.')
+        request(('personal',ids))
+    opbutton(pbar,'생성 미리보기',start37)
+    opbutton(pbar,'새로고침',lambda:request(('list',)))
+    ttk.Button(pbar,text='전체 선택',command=lambda:ptree.selection_set(ptree.get_children())).pack(side='right')
+    opbutton(top,'새로고침',lambda:request(('list',)))
+    controls=ttk.Frame(people)
+    controls.pack(side='bottom',fill='x',pady=6)
+    choice=ttk.Combobox(controls,values=guild.STAFF[1:]+['직책 해제'],state='readonly',width=18)
+    choice.pack(side='left')
+    def change():
+        if not listing.selection() or choice.current()<0: return log('멤버와 변경할 직책을 선택하세요.')
+        request(('title',int(listing.selection()[0]),'' if choice.get()=='직책 해제' else choice.get()))
+    opbutton(controls,'직책 변경 미리보기',change)
+    details=tk.StringVar(value='멤버를 선택하면 보유 역할 전체가 표시됩니다.')
+    ttk.Label(people,textvariable=details,wraplength=710,foreground=muted).pack(side='bottom',anchor='w')
+    table=ttk.Frame(people)
+    table.pack(fill='both',expand=True)
+    listing=ttk.Treeview(table,columns=('display','login','rank'),show='headings',selectmode='browse',height=5)
+    for k,title in [('display','서버 닉네임'),('login','계정'),('rank','현재 직책')]:
+        listing.heading(k,text=title)
+        listing.column(k,width=190)
+    scroll2=ttk.Scrollbar(table,command=listing.yview)
+    listing.configure(yscrollcommand=scroll2.set)
+    scroll2.pack(side='right',fill='y')
+    listing.pack(fill='both',expand=True)
+    roster={}
+    def detail(*args):
+        sel=listing.selection()
+        details.set('보유 역할   '+roster[sel[0]][4] if sel and sel[0] in roster else '멤버를 선택하세요. 대방은 Discord에서 직접 지정합니다.')
+    def showmembers(*args):
+        sel=listing.selection()
+        listing.delete(*listing.get_children())
+        for uid,n,user,t,rs,bot in roster.values():
+            if query.get().casefold() in (n+' '+user).casefold():
+                listing.insert('','end',iid=uid,values=(n+(' [봇]' if bot else ''),user,t))
+        if sel and listing.exists(sel[0]): listing.selection_set(sel[0])
+        detail()
+    listing.bind('<<TreeviewSelect>>',detail)
+    query.trace_add('write',showmembers)
+    autostate=tk.StringVar()
+    def populate(data):
+        fill37(data)
+        roster.clear()
+        roster.update({r[0]:r for r in data or []})
+        memberstate.set('조회 불가 • Developer Portal → Bot → Server Members Intent 활성화 후 재연결' if data is None else f'멤버 {sum(not r[5] for r in roster.values())}명   ·   봇 {sum(r[5] for r in roster.values())}개')
+        showmembers()
+    autoRow=ttk.Frame(manage)
+    autoRow.pack(fill='x')
+    ttk.Label(autoRow,textvariable=autostate).pack(side='left')
+    opbutton(autoRow,'자동 지정 전환',lambda:request(('auto',)))
+    styleRow=ttk.Frame(manage)
+    styleRow.pack(fill='x',pady=6)
+    paint=ttk.Combobox(styleRow,state='readonly',values=guild.STAFF+guild.SELF,width=19)
+    paint.pack(side='left')
+    paint.current(0)
+    def recolor():
+        color=colorchooser.askcolor(title=paint.get(),parent=root)[1]
+        if color: request(('paint',paint.get(),color))
+    opbutton(styleRow,'운영진 채널 권한 미리보기',lambda:request(('private',)))
+    opbutton(styleRow,'선택 역할 색상',recolor)
+    caption(manage,'직책 변경 이력   ·   이 프로그램에서 처리한 최근 100건과 권한·색상 변경 기록')
+    audit=ScrolledText(manage,wrap='word',state='disabled',relief='flat',bg=surface,fg=fg,height=5,padx=8,pady=6)
+    audit.pack(fill='both',expand=True)
+    def history34():
+        autostate.set('신규 수습 자동 지정   '+('켜짐 · 멤버 연결 필요' if guild.AUTO.exists() else '꺼짐'))
+        audit.configure(state='normal')
+        audit.delete('1.0','end')
+        import json as js
+        if guild.HISTORY.exists():
+            for line in reversed(guild.HISTORY.read_text('utf8').splitlines()[-100:]):
+                try:
+                    r=js.loads(line)
+                    desc=str(r['before'])+' → '+str(r['after']) if isinstance(r['before'],str) else '채널 권한 변경'
+                    audit.insert('end',f"{r['time'].replace('T',' ')}   {r['action']}   {r['id']}\n{desc}\n\n")
+                except (KeyError,ValueError,TypeError): continue
+        audit.configure(state='disabled')
+    history34()
+    visibility=tab('역할 표시')
+    locked_hint=tk.StringVar(value='Discord 연결 대기')
+    ttk.Label(visibility,textvariable=locked_hint,foreground=muted,wraplength=750).pack(anchor='w')
+    actions35=ttk.Frame(visibility)
+    actions35.pack(fill='x',pady=7)
+    lower35=ttk.Frame(visibility)
+    lower35.pack(side='bottom',fill='x',pady=6)
+    ttk.Label(lower35,text='⚠ 등급색 불일치 · 전체 멤버 예상 표시',foreground=muted).pack(side='left')
+    panels=ttk.Frame(visibility)
+    panels.pack(fill='both',expand=True)
+    panels.columnconfigure(0,weight=3)
+    panels.columnconfigure(1,weight=2)
+    panels.rowconfigure(0,weight=1)
+    def role_table(col):
+        f=ttk.Frame(panels)
+        f.grid(row=0,column=col,sticky='nsew',padx=3)
+        tv=ttk.Treeview(f,height=5,selectmode='browse')
+        sb=ttk.Scrollbar(f,command=tv.yview)
+        tv.configure(yscrollcommand=sb.set)
+        sb.pack(side='right',fill='y')
+        tv.pack(fill='both',expand=True)
+        return tv
+    rt=role_table(0)
+    pt=role_table(1)
+    rt.configure(columns=('show','rgb','state'))
+    for k,label,w in [('#0','역할 · 높은 순',160),('show','분리',52),('rgb','색상',86),('state','상태',85)]:
+        rt.heading(k,text=label)
+        rt.column(k,width=w,minwidth=42,stretch=(k=='#0'))
+    pt.heading('#0',text='멤버 · 색상 결정 역할')
+    pt.column('#0',width=235)
+    rt.tag_configure('dirty',foreground=accent)
+    rt.tag_configure('locked',foreground=muted)
+    pt.tag_configure('heading',foreground=accent)
+    tools39=ttk.Frame(visibility)
+    tools39.pack(fill='x',before=actions35)
+    status39=tk.StringVar()
+    ttk.Label(visibility,textvariable=status39,foreground=accent,wraplength=650).pack(anchor='w',before=actions35)
+    def prepare39(mode):
+        if active or changing or not base: return log('연결 후 역할 목록을 확인하세요.')
+        if mode=='restore':
+            path=filedialog.askopenfilename(title='변경 전 역할 백업 선택',initialdir=str(Path.cwd()),filetypes=[('역할 설정','display-*.json')])
+            if not path: return
+            candidate=guild.restore39(base,json.loads(Path(path).read_text('utf8')))
+            if draft!=base and not messagebox.askyesno('역할 복원','현재 미적용 변경을 백업 미리보기로 교체할까요?',default='no'):return
+        else:
+            candidate=guild.plan39(draft,mode)
+        guild.display_delta(base,candidate)
+        draft[:]=candidate
+        paint_roles()
+        locked_hint.set('미리보기 • 변경 적용 후 승인하세요. 잠금·중복·별도 역할을 넘어 자동 정렬하지 않습니다.' if mode!='restore' else '복원 미리보기 • '+Path(path).name+' • 변경 적용 후 승인하세요.')
+    ttk.Button(tools39,text='남은 변경 재시도',command=lambda:request(('retry39',list(base),list(draft))) if base and draft!=base else log('재시도할 변경이 없습니다.')).pack(side='right')
+    for title,key in [('등급 우선 추천안','preset'),('순서만 정렬','sort'),('개인 3종 기본색','clear'),('역할 복원','restore')]:
+        ttk.Button(tools39,text=title,command=lambda k=key:guarded(lambda:prepare39(k))).pack(side='left',padx=2)
+    base=[];draft=[];persons=None
+    def paint_roles():
+        issues=guild.issues39(draft)
+        count=sum(r!=stored for r,stored in zip(draft,base))
+        msg=f'변경 {count}개 • '
+        if not draft: msg=''
+        elif issues: msg+=f'등급 색상 충돌 가능 {len(issues)}개 • '+', '.join(issues[:3])+(' 외' if len(issues)>3 else '')
+        else: msg+='개인 역할과 등급 색상 충돌 없음' if any(r[1] in guild.STAFF for r in draft) else '상단 직책이 없습니다.'
+        status39.set(msg)
+        selected=rt.selection()
+        rt.delete(*rt.get_children())
+        pt.delete(*pt.get_children())
+        stored={r[0]:r for r in base}
+        for row in draft:
+            i,n,p,h,c,lock=row
+            diff=row!=stored[i]
+            rt.insert('','end',iid=str(i),text=n,values=('ON' if h else 'OFF',f'#{c:06X}' if c else '기본',lock or ('변경' if diff else '가능')),tags=('locked',) if lock else ('dirty',) if diff else ())
+        if selected and rt.exists(selected[0]):
+            rt.selection_set(selected[0])
+            rt.see(selected[0])
+        if persons is None:
+            pt.insert('','end',text='멤버 조회 권한 필요')
+            return
+        labels={r[0]:r[1] for r in draft}
+        for i,ls in guild.groups_for(draft,persons).items():
+            if not ls: continue
+            parent=pt.insert('','end',text=labels.get(i,'기본 그룹')+'  ·  '+str(len(ls)),open=True,tags=('heading',))
+            for n,c in ls:
+                key=f'c{c}'
+                pt.tag_configure(key,foreground=f'#{c:06X}' if c else fg)
+                pt.insert(parent,'end',text=n,tags=(key,))
+    def receive_roles(info):
+        nonlocal persons
+        rows,persons,force=info
+        if not force and draft!=base:
+            if rows!=base: locked_hint.set('서버 역할이 변경되었습니다. 새로고침 후 다시 설정하세요.')
+        else:
+            base[:]=rows
+            draft[:]=rows
+            locked_hint.set('역할을 선택한 뒤 설정하세요. 상위·연동 역할은 Discord에서 확인하세요.')
+        paint_roles()
+    def update35(cmd):
+        if active or changing or not base: return
+        if cmd=='reset': draft[:]=base
+        elif cmd in ('all','none'):
+            affected=0
+            for j,(i,n,p,h,c,lock) in enumerate(draft):
+                if not lock and n in guild.STAFF:
+                    draft[j]=(i,n,p,cmd=='all',c,lock)
+                    affected+=1
+            locked_hint.set(f'관리 가능한 직책 {affected}개 선택 • 잠긴 역할 제외 • 적용 전 미리보기')
+        else:
+            if not rt.selection(): return log('먼저 왼쪽에서 역할을 선택하세요.')
+            key=int(rt.selection()[0])
+            j=next(k for k,r in enumerate(draft) if r[0]==key)
+            i,n,p,h,c,lock=draft[j]
+            if lock: return log(n+' • '+lock+' • Discord에서 확인하세요.')
+            if cmd in ('up','down'):
+                target=j+(-1 if cmd=='up' else 1)
+                if not 0<=target<len(draft) or draft[target][5]: return log('이 위치로 이동할 수 없습니다.')
+                other=draft[target]
+                if any(sum(x[2]==v for x in draft)>1 for v in (p,other[2])): return log('동일 순위는 Discord에서 정렬하세요.')
+                draft[j]=(*other[:2],p,*other[3:])
+                draft[target]=(i,n,other[2],h,c,lock)
+            else:
+                if cmd=='default': c=0
+                if cmd=='toggle': h=not h
+                if cmd=='color':
+                    chosen=colorchooser.askcolor(color=f'#{c:06X}' if c else '#88aaff',title=n,parent=root)[1]
+                    if not chosen: return
+                    c=int(chosen[1:],16)
+                draft[j]=(i,n,p,h,c,lock)
+        paint_roles()
+    for title,key in [('분리 ON/OFF','toggle'),('직책 전체 ON','all'),('직책 전체 OFF','none'),('색상','color'),('기본색','default'),('▲','up'),('▼','down')]:
+        ttk.Button(actions35,text=title,width=3 if len(title)==1 else 9,command=lambda k=key:update35(k)).pack(side='left',padx=2)
+    def sync35():
+        if base==draft or messagebox.askyesno('새로고침','미적용 변경을 버리고 새로고침할까요?',default='no'):
+            request(('view35',))
+    opbutton(lower35,'변경 적용',lambda:request(('display35',list(base),list(draft))))
+    opbutton(lower35,'새로고침',sync35)
+    ttk.Button(lower35,text='초기화',command=lambda:update35('reset')).pack(side='right')
+    posts=tab('게시글 관리')
+    postbar=ttk.Frame(posts)
+    postbar.pack(fill='x')
+    postkey=ttk.Combobox(postbar,values=list(guild.TEMPLATES),state='readonly',width=16)
+    postkey.pack(side='left')
+    postkey.current(0)
+    pin36=tk.BooleanVar(value=False)
+    count36=tk.StringVar()
+    desc36=tk.StringVar()
+    ttk.Label(posts,textvariable=desc36,foreground=muted,wraplength=720).pack(fill='x',pady=6)
+    foot=ttk.Frame(posts)
+    foot.pack(side='bottom',fill='x',pady=6)
+    ttk.Label(foot,textvariable=count36).pack(side='left')
+    ttk.Checkbutton(foot,text='게시 후 고정',variable=pin36).pack(side='left',padx=5)
+    editor=ScrolledText(posts,wrap='word',undo=True,relief='flat',height=6,bg=surface,fg=fg,insertbackground=accent,padx=12,pady=8)
+    editor.pack(fill='both',expand=True)
+    drafts=dict(guild.TEMPLATES)
+    draftfile=Path('post-drafts.json')
+    if draftfile.exists():
+        try:
+            saved_drafts=json.loads(draftfile.read_text('utf8'))
+            drafts.update({k:v for k,v in saved_drafts.items() if k in drafts and isinstance(v,str)})
+        except Exception: log('임시저장 파일을 확인하세요.')
+    selected=[guild.PICK]
+    def draft36():
+        return editor.get('1.0','end-1c')
+    def changed36(*unused):
+        if editor.edit_modified():
+            count36.set(f'{guild.size36(draft36())} / 2000')
+            editor.edit_modified(False)
+    editor.bind('<<Modified>>',changed36)
+    def replace36(value):
+        editor.delete('1.0','end')
+        editor.insert('1.0',value)
+        editor.edit_reset()
+        editor.yview_moveto(0)
+        count36.set(f'{guild.size36(value)} / 2000')
+    def select36(event=None):
+        if event:
+            drafts[selected[0]]=draft36()
+            selected[0]=postkey.get()
+            pin36.set(False)
+        k=selected[0]
+        desc36.set('게시·수정은 기존 봇 글의 버튼 위에 본문을 넣습니다. 재게시는 새 글로 옮깁니다.' if k==guild.PICK else '채널마다 봇 안내문 한 건을 관리합니다. 기존 사용자 글은 유지됩니다. 예시의 운영 기준을 확인하세요.')
+        replace36(drafts[k])
+    select36()
+    postkey.bind('<<ComboboxSelected>>',select36)
+    def persist36():
+        drafts[selected[0]]=draft36()
+        tmp=draftfile.with_suffix('.tmp')
+        tmp.write_text(json.dumps(drafts,ensure_ascii=False),'utf8')
+        tmp.replace(draftfile)
+        log('안내문 초안을 PC에 저장했습니다.')
+        if leased and flag38.exists(): root.after(1600,lambda:sync38('auto'))
+    def postaction(mode):
+        if mode=='load' and not messagebox.askyesno('봇 글 불러오기','편집 중인 본문을 현재 봇 게시글로 바꿀까요?',default='no'): return
+        if mode in ('save','again'): persist36()
+        request(('post36',selected[0],draft36().strip(),mode,pin36.get()))
+    def preview36(text,answer=None):
+        win=tk.Toplevel(root)
+        win.title('적용 전 확인' if answer else '안내문 미리보기')
+        win.configure(bg=bg)
+        win.geometry('660x520')
+        win.transient(root)
+        win.grab_set()
+        def finish36(value):
+            if answer is not None: answer.put(value)
+            win.destroy()
+        win.protocol('WM_DELETE_WINDOW',lambda:finish36(False))
+        win.bind('<Escape>',lambda e:finish36(False))
+        bottom=ttk.Frame(win,padding=10)
+        bottom.pack(side='bottom',fill='x')
+        ttk.Button(bottom,text='취소' if answer else '닫기',command=lambda:finish36(False)).pack(side='left')
+        if answer is not None: ttk.Button(bottom,text='Discord에 적용',command=lambda:finish36(True)).pack(side='right')
+        area=ScrolledText(win,wrap='word',bg=surface,fg=fg,padx=15,pady=10,relief='flat')
+        area.pack(fill='both',expand=True)
+        area.tag_configure('title',font=('Malgun Gothic',14,'bold'),foreground=accent)
+        area.tag_configure('bold',font=('Malgun Gothic',10,'bold'))
+        area.tag_configure('quote',foreground=muted)
+        for line in text.splitlines():
+            if line.startswith('# ' ) or line.startswith('## '): area.insert('end',line.lstrip('# ')+chr(10),'title')
+            else:
+                for j,s in enumerate(line.split('**')): area.insert('end',s,'bold' if j%2 else 'quote' if line.startswith('>') else ())
+                area.insert('end',chr(10))
+        area.configure(state='disabled')
+    def reset36():
+        if messagebox.askyesno('기본 안내문','현재 초안을 기본안으로 바꿀까요?',default='no'): replace36(guild.TEMPLATES[selected[0]])
+    for label,fn in [('기본안',reset36),('초안 저장',persist36),('미리보기',lambda:preview36(draft36()+('\n\n⚔️ 사천왕 버튼 4개  ·  다중 선택 메뉴 3개' if selected[0]==guild.PICK else '')))]:
+        ttk.Button(postbar,text=label,command=fn).pack(side='left',padx=2)
+    opbutton(postbar,'봇 글 불러오기',lambda:postaction('load'))
+    opbutton(foot,'게시·수정',lambda:postaction('save'))
+    opbutton(foot,'기존 글 고정',lambda:postaction('pin'))
+    opbutton(foot,'맨 아래 재게시',lambda:postaction('again'))
+    import manager as M, os, pystray
+    from tkinter import filedialog
+    from PIL import Image,ImageDraw
+    root.title('상단 관리인   /   __LOCAL_4__    '+M.config()['current'])
+    root.geometry('1100x765')
+    root.minsize(790,610)
+    active=False
+    changing=False
+    def guarded(fn):
+        try: fn()
+        except Exception as e: messagebox.showerror('작업 확인',str(e),parent=root)
+    def leave(restart=False):
+        nonlocal changing
+        if syncbusy: return log("데이터 동기화가 끝나면 다시 시도하세요.")
+        if active or changing:
+            log('진행 중인 작업을 마친 뒤 다시 시도하세요.')
+            return
+        changing=True
+        stop.set()
+        root.withdraw()
+        tray.stop()
+        def finish():
+            if busy: root.after(200,finish)
+            elif leased and flag38.exists():
+                def closejob():
+                    try: guild.sync38(guild.SyncAPI(token38()),'release',True,device38)
+                    except Exception: events.put(('close38',False))
+                    else: events.put(('close38',True))
+                threading.Thread(target=closejob,daemon=True).start()
+            else: root.destroy()
+        root.after(200,finish)
+        root.restart=restart
+    def switch(ver):
+        if active or changing or syncbusy: return log('진행 중인 작업을 마친 뒤 다시 시도하세요.')
+        if ver==M.config().get("previous"): M.write(dict(M.config(),github=False))
+        M.activate(ver)
+        leave(True)
+    def rollback():
+        v=M.config().get('previous')
+        if not v: return log('이전 설치 버전이 없습니다.')
+        if messagebox.askyesno('이전 버전 복구',f'{v} 버전으로 재시작할까요? 설정과 Discord 변경 사항은 유지됩니다.',default='no'):
+            switch(v)
+    def applyfile(p,auto=False):
+        if active or changing or syncbusy: return log('진행 중인 작업을 마친 뒤 다시 시도하세요.')
+        v,b=M.inspect_zip(p)
+        if not auto and not messagebox.askyesno('업데이트',f'{p.name}\n버전 {v} 설치 후 재시작할까요?\n이 채팅에서 받은 신뢰할 수 있는 파일만 설치하세요.',default='no'): return
+        M.stage(v,b)
+        if auto: p.rename(p.with_suffix('.installed-'+M.uuid.uuid4().hex[:6]))
+        switch(v)
+    def choose():
+        p=filedialog.askopenfilename(title='전용 업데이트 파일 선택',filetypes=[('업데이트','*.zip')])
+        if p: applyfile(Path(p))
+    def migrate():
+        if busy: return log('연결 종료 후 설정을 가져오세요.')
+        p=filedialog.askopenfilename(filetypes=[('기존 설정','__LOCAL_4__.json')])
+        if p:
+            M.migrate(Path(p))
+            log('이전 완료 • 프로그램을 다시 실행하세요.')
+    caption(box,'Windows 설정   ·   트레이로 보내면 봇이 계속 실행됩니다.')
+    settings=ttk.Frame(box)
+    settings.pack(fill='x')
+    caption(updates,'GitHub   /   공개 배포 · 업데이트 토큰 불필요')
+    ttk.Label(updates,textvariable=auto_state,foreground=accent).pack(anchor='w')
+    ghbar=ttk.Frame(updates)
+    ghbar.pack(fill='x',pady=8)
+    caption(updates,'로컬 업데이트와 복구')
+    toolbar=ttk.Frame(updates)
+    toolbar.pack(fill='x')
+    for label,fn in [('업데이트 ZIP 선택',choose),('업데이트 폴더',lambda:os.startfile(M.INBOX)),('이전 버전 복구',rollback),('설정 가져오기',migrate),('데이터 폴더',lambda:os.startfile(M.DATA))]:
+        ttk.Button(settings if label in ('설정 가져오기','데이터 폴더') else toolbar,text=label,command=lambda f=fn:guarded(f)).pack(side='left',padx=2)
+    options=ttk.Frame(box)
+    options.pack(fill='x',pady=12)
+    watching=tk.BooleanVar(value=M.config().get('watch',False))
+    startup=tk.BooleanVar(value=M.shortcut(True)[1].exists())
+    def watch():
+        if watching.get() and not messagebox.askyesno('자동 업데이트','전용 폴더에 저장한 업데이트 ZIP은 확인 없이 실행됩니다.\n공유 폴더로 사용하지 말고 이 채팅에서 받은 파일만 넣으세요.\n자동 적용을 켤까요?',default='no'):
+            watching.set(False)
+        M.write(dict(M.config(),watch=watching.get()))
+    ttk.Checkbutton(options,text='전용 폴더 자동 업데이트',variable=watching,command=watch).pack(side='left')
+    ttk.Checkbutton(options,text='Windows 로그인 시 실행',variable=startup,command=lambda:guarded(lambda:M.link(True,startup.get()))).pack(side='left',padx=16)
+    ttk.Label(options,text='창 닫기(X) = 프로그램 종료').pack(side='right')
+    seen={}
+    def monitor():
+        if not changing:
+            root.after(5000,monitor)
+            if syncbusy: return
+            if watching.get() and not active and root.grab_current() is None:
+                for p in sorted(M.INBOX.glob('Geosang_Update_*.zip')):
+                    try:
+                        key=(p.stat().st_size,p.stat().st_mtime_ns)
+                        if seen.get(p)!=key:
+                            seen[p]=key
+                            continue
+                        if key in seen: continue
+                        applyfile(p,True)
+                        break
+                    except Exception as e:
+                        if p in seen: seen[seen[p]]=True
+                        log('업데이트 보류 • '+p.name+' • '+str(e))
+    im=Image.new('RGB',(64,64),'#20365e')
+    ImageDraw.Draw(im).ellipse((14,14,50,50),fill='#50e4bb')
+    tray=pystray.Icon('__LOCAL_4__',im,'상단 관리인',pystray.Menu(pystray.MenuItem('열기',lambda:events.put(('open',None)),default=True),pystray.MenuItem('종료',lambda:events.put(('exit',None)))))
+    tray.run_detached()
+    root.protocol('WM_DELETE_WINDOW',leave)
+    root.after(5000,monitor)
+    M.write(dict(M.config(),trial=False))
+    import urllib.request,urllib.error,base64,hashlib,tempfile,zipfile
+    def remote(ver,check):
+        try:
+            msg,data=download391(ver,M)
+        except urllib.error.HTTPError as e:
+            msg,data=f'공개 배포 조회 실패 HTTP {e.code} • 네트워크 또는 배포 상태 확인',None
+        except Exception as e:
+            msg,data='업데이트 검증 실패 • 기존 버전 유지 • '+type(e).__name__,None
+        events.put(('github',(msg,data,check)))
+    checking=False
+    epoch=[0]
+    def lookup():
+        nonlocal checking
+        if changing or checking: return
+        gitstate.set('공개 배포 확인 중…')
+        checking=True
+        threading.Thread(target=remote,args=(M.config()['current'],epoch[0]),daemon=True).start()
+    def configure():
+        win=tk.Toplevel(root)
+        win.configure(bg=bg)
+        win.title('GitHub 자동 업데이트')
+        win.transient(root)
+        win.grab_set()
+        ttk.Label(win,text='공개 배포 전용 • 업데이트 토큰 불필요\n데이터 동기화 인증은 동기화 탭에서 관리합니다.',padding=12).pack()
+        auto=tk.BooleanVar(value=M.config().get('github',False))
+        ttk.Checkbutton(win,text='시작 시 및 10분마다 확인하고 자동 설치·재시작',variable=auto).pack(pady=8)
+        def commit():
+            M.write(dict(M.config(),github=auto.get()))
+            win.destroy()
+            autolabel()
+            lookup()
+        ttk.Button(win,text='저장 및 확인',command=lambda:guarded(commit)).pack(pady=5)
+    cloudtab=tab('동기화')
+    cloudkey='Geosang__LOCAL_5__.Data.Only'
+    flag38=Path('sync-enabled.local')
+    devicefile=M.BASE/'sync-device.local'
+    if not devicefile.exists(): guild.atomic_write(devicefile,guild.uuid.uuid4().hex.encode())
+    device38=devicefile.read_text('ascii')
+    syncbusy=False
+    leased=0
+    state38=tk.StringVar(value='마지막 동기화 • '+guild.local_info().get('last','아직 없음'))
+    mode38=tk.StringVar()
+    def show38():
+        mode38.set('자동 동기화  '+('ON  ·  시작 시 및 5분 간격' if flag38.exists() else 'OFF'))
+    show38()
+    ttk.Label(cloudtab,text='Kais563 / __LOCAL_2__',font=('Malgun Gothic',13,'bold')).pack(anchor='w')
+    ttk.Label(cloudtab,textvariable=mode38,foreground=accent).pack(anchor='w')
+    caption(cloudtab,'데이터 저장소에만 Contents 읽기·쓰기가 허용된 GitHub 토큰을 등록하세요. 프로그램 업데이트 토큰과 별개입니다.')
+    bar38=ttk.Frame(cloudtab)
+    bar38.pack(fill='x')
+    secret38=ttk.Entry(bar38,show='●',exportselection=False)
+    secret38.pack(side='left',fill='x',expand=True)
+    def token38(key=cloudkey):
+        b=vault.CredRead(key,vault.CRED_TYPE_GENERIC,0)['CredentialBlob']
+        if isinstance(b,bytes): b=b.decode('utf-16le' if b'\x00' in b else 'ascii')
+        return b.strip('\ufeff\x00 \r\n')
+    def store38():
+        if syncbusy: return
+        t=secret38.get().strip()
+        if not t.startswith('github_pat_') or not t.isascii() or any(c.isspace() for c in t): return state38.set('데이터 전용 Fine-grained 토큰을 입력하세요.')
+        sync38('test',t)
+    def forget38():
+        if syncbusy or busy or flag38.exists() or leased: return state38.set('연결을 종료하고 자동 동기화를 먼저 끄세요.')
+        vault.CredDelete(cloudkey,vault.CRED_TYPE_GENERIC,0)
+        state38.set('이 PC의 데이터 토큰 삭제 완료')
+    ttk.Button(bar38,text='토큰 저장 및 확인',command=lambda:guarded(store38)).pack(side='left',padx=4)
+    ttk.Button(bar38,text='저장 토큰 재확인',command=lambda:guarded(lambda:sync38('test'))).pack(side='left',padx=4)
+    ttk.Button(bar38,text='토큰 삭제',command=lambda:guarded(forget38)).pack(side='left')
+    ttk.Label(cloudtab,textvariable=state38,wraplength=720,padding=(0,9),foreground=accent).pack(anchor='w')
+    row38=ttk.Frame(cloudtab)
+    row38.pack(fill='x')
+    caption(cloudtab,'처음에는 기존 PC에서 첫 저장 → 앱 완전 종료 → 새 PC에서 불러오기 순서로 진행하세요.\n동기화 대상은 역할·채널 ID, 저장한 초안, 게시·직책 이력, 설정 백업, 수습 자동 지정 설정입니다.\nPC의 인증 정보와 개인 채널 대화는 제외됩니다. 같은 저장소에 접근하는 사람은 백업 내용을 볼 수 있습니다.')
+    tools38=ttk.Frame(cloudtab)
+    tools38.pack(fill='x')
+    caption(cloudtab,'충돌 시 자동 덮어쓰지 않습니다. 불러오기 전의 PC 데이터는 sync-backups에 보관합니다.\n복구는 로컬 파일에만 적용됩니다. 동기화된 다른 PC를 사용할 때는 이전 앱을 종료하세요.')
+    def reload38():
+        drafts.clear()
+        drafts.update(guild.TEMPLATES)
+        if draftfile.exists(): drafts.update(json.loads(draftfile.read_text('utf8')))
+        select36()
+        history34()
+    def restore38():
+        if busy or syncbusy or active: return state38.set('연결을 종료한 뒤 복구하세요.')
+        f=filedialog.askopenfilename(initialdir=str(guild.BACKUPS.resolve()),filetypes=[('백업','*.json')])
+        if not f: return
+        if Path(f).resolve().parent!=guild.BACKUPS.resolve(): return state38.set('sync-backups 폴더의 백업만 선택하세요.')
+        if not messagebox.askyesno('복구','자동 동기화를 끄고 현재 PC 설정을 이 백업으로 교체할까요? 미저장 편집 내용은 사라집니다.',default='no'):return
+        flag38.unlink(missing_ok=True)
+        show38()
+        guild.replace38(guild.snapshot38(),json.loads(Path(f).read_text('utf8')))
+        reload38()
+        state38.set('로컬 복구 완료 • 설정 확인 후 자동 동기화를 켜세요.')
+    def sync38(mode,candidate=None):
+        nonlocal syncbusy
+        if active or changing or syncbusy: return
+        if mode in ('pull','first','boot','on') and busy: return state38.set('연결 설정 → 연결 종료 후 다시 시도하세요.')
+        if mode in ('auto','boot') and not flag38.exists(): return
+        if mode=='manual' and not flag38.exists():
+            return state38.set('기존 PC 첫 저장, 새 PC 불러오기 또는 자동 ON으로 먼저 연결하세요.')
+        if mode=='off':
+            if busy: return state38.set('Discord 연결 종료 후 동기화를 끄세요.')
+            flag38.unlink(missing_ok=True)
+            show38()
+            if not leased: return state38.set('자동 동기화 꺼짐')
+            mode='release'
+        try: t=candidate or token38()
+        except Exception: return state38.set('데이터 토큰을 먼저 등록하세요.')
+        msg={'first':'지정된 비공개 저장소에 현재 설정·초안·이력 및 백업을 처음 올립니다.', 'pull':'현재 PC 설정과 초안을 원격 데이터로 교체합니다. 미저장 편집은 사라집니다.', 'on':'기존 연결 기준으로 양쪽의 변경 사항을 확인합니다.'}
+        if mode in msg and not messagebox.askyesno('데이터 동기화',msg[mode]+'\n성공하면 자동 동기화가 켜집니다. 진행할까요?',default='no'):return
+        if candidate: secret38.delete(0,'end')
+        state38.set('비공개 저장소와 데이터 확인 중…')
+        syncbusy=True
+        offline=not busy
+        def job():
+            try:
+                result=guild.sync38(guild.SyncAPI(t),mode,offline,device38)
+                if candidate:
+                    try:
+                        vault.CredWrite(dict(Type=vault.CRED_TYPE_GENERIC,TargetName=cloudkey,UserName='Kais563',CredentialBlob=t,Persist=vault.CRED_PERSIST_LOCAL_MACHINE),0)
+                        if token38()!=t: raise ValueError()
+                    except Exception: raise guild.SyncIssue('읽기 성공 • Windows 자격 증명 저장 또는 재확인 실패')
+                    result=('토큰 저장 완료 • '+result[0],False,0)
+                events.put(('sync38',(mode,result,None)))
+            except Exception as e:
+                detail=str(e) if isinstance(e,guild.SyncIssue) else '전송 중단 • '+type(e).__name__
+                if mode=='test': detail=('입력값 검사 • 저장 안 됨 • ' if candidate else '저장값 검사 • ')+detail
+                events.put(('sync38',(mode,None,detail)))
+        threading.Thread(target=job,daemon=True).start()
+    def syncresult(mode,result,error):
+        nonlocal syncbusy,leased
+        syncbusy=False
+        if error:
+            if mode!='test':
+                if busy and ('다른 PC' in error or '충돌' in error or '전송 차단' in error or time.time()>=leased): halt()
+                if mode=='release': leased=0
+            state38.set(error)
+            log(error)
+            if mode=='boot': book.select(cloudtab)
+            return
+        msg,changed,until=result
+        if mode!='test':
+            leased=until
+            if mode in ('pull','first','on'): flag38.touch()
+            show38()
+            if changed: reload38()
+        state38.set(msg)
+        log(msg)
+        if mode in ('first','pull','boot','on'):
+            try: saved_token=load()
+            except Exception: book.select(box)
+            else:
+                remember.set(True)
+                begin(saved_token)
+    for parent,label,command in [(row38,'기존 PC 첫 저장','first'),(row38,'불러오기','pull'),(row38,'지금 동기화','manual'),(tools38,'자동 ON','on'),(tools38,'자동 OFF','off')]:
+        ttk.Button(parent,text=label,command=lambda k=command:sync38(k)).pack(side='left',padx=3)
+    ttk.Button(tools38,text='백업 복구',command=lambda:guarded(restore38)).pack(side='left',padx=3)
+    def clock38():
+        if flag38.exists() and busy and time.time()>=leased: halt()
+        root.after(10000,clock38)
+    def tick38():
+        root.after(300000,tick38)
+        if flag38.exists() and not root.grab_current(): sync38('auto')
+    root.after(10000,clock38)
+    root.after(300000,tick38)
+    def tick():
+        if M.config().get('github'): lookup()
+        root.after(600000,tick)
+    def received(x):
+        msg,b,gen=x
+        if gen!=epoch[0] or changing: return
+        ok=msg.startswith(('최신 버전','새 버전'))
+        gitstate.set(('연결됨' if ok else '확인 실패')+time.strftime('  %H:%M:%S'))
+        latest.set(msg.split()[-1] if ok else '—')
+        log(msg)
+        if not b: return
+        if active or syncbusy or root.grab_current() is not None:
+            log('작업이 끝난 뒤 GitHub 확인을 다시 눌러 주세요.')
+            return
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'GitHub.zip'
+            p.write_bytes(b)
+            applyfile(p,M.config().get('github',False))
+    caption(updates,'업데이트 내역')
+    for item in ['3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+        ttk.Label(updates,text=item,padding=5).pack(anchor='w')
+    ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
+    ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
+
+    root.after(3500,tick)
+    def poll():
+        nonlocal pending,active,checking
+        while not events.empty():
+            kind,x=events.get()
+            if kind=='close38':
+                if not x: messagebox.showwarning('동기화 확인','종료 시 저장을 확인하지 못했습니다. 이 PC의 파일은 유지되며 다른 PC에서 최대 12분 대기가 필요할 수 있습니다.')
+                root.destroy()
+                return
+            elif kind=='sync38': syncresult(*x)
+            elif kind=='github':
+                checking=False
+                guarded(lambda:received(x))
+            elif kind=='confirm36': preview36(*x)
+            elif kind=='loaded36':
+                k,val=x
+                if k==selected[0]: replace36(val)
+                else: log('채널이 변경되어 불러오기를 취소했습니다.')
+            elif kind=='role_error39': messagebox.showwarning('서버 적용 확인',x,parent=root)
+            elif kind=='view35': receive_roles(x)
+            elif kind=='members': populate(x)
+            elif kind=='audit': history34()
+            elif kind=='snapshot': display(x)
+            elif kind=='open':
+                root.deiconify()
+                root.lift()
+            elif kind=='exit': leave()
+            elif kind=='confirm':
+                prompt,q=x
+                if len(prompt.splitlines())>12 or len(prompt)>650: preview36(prompt,q)
+                else: q.put(messagebox.askyesno('__LOCAL_4__ • 변경 미리보기',prompt+'\n\n위 내용을 실제 서버에 적용할까요?',default='no'))
+            elif kind=='done':
+                active=False
+                history34()
+                enable(busy)
+                if leased and flag38.exists(): root.after(1000,lambda:sync38("auto"))
+            elif kind=='end':
+                active=False
+                enable(False)
+                while not commands.empty(): commands.get()
+                pending=None
+                display(([],['연결 대기']*4,'게시 기록 확인 대기'))
+                counts.set('서버 연결 대기 중')
+                receive_roles(([],None,True))
+                populate([])
+                memberstate.set('연결 대기')
+                lock(False)
+                status.set(x)
+            elif kind=='ready' and not stop.is_set():
+                enable(x and not active)
+                status.set('온라인  ·  __LOCAL_4__' if x else '__LOCAL_4__ 접근 불가')
+                if pending:
+                    try:
+                        save(pending)
+                        log('Windows 자격 증명 관리자에 저장했습니다.')
+                    except Exception:
+                        log('토큰 저장 실패 • 이번 연결은 유지됩니다.')
+                    pending=None
+            elif kind=='log': log(x)
+            elif kind=='status':
+                enable(False)
+                status.set(x)
+        root.after(150,poll)
+    entry.bind('<Return>',lambda e:begin())
+
+    log('확인 후에만 적용됩니다. 선택 버튼은 프로그램 실행 중에 작동합니다.\n저장된 토큰을 바꾸려면 연결 종료 후 저장 토큰 삭제를 누르세요.')
+    if flag38.exists():
+        root.after(300,lambda:sync38('boot'))
+    else:
+        try:
+            saved=load()
+        except Exception as e:
+            book.select(box)
+            entry.focus_set()
+            if getattr(e,'winerror',0)!=1168: log('저장된 토큰을 불러올 수 없습니다. 직접 입력하세요.')
+        else:
+            remember.set(True)
+            begin(saved)
+            del saved
+    poll()
+    root.mainloop()
+    if getattr(root,"restart",False): sys.exit(42)
+
+if __name__=='__main__':
+    main()
