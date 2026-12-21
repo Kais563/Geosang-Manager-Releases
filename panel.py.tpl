@@ -101,6 +101,7 @@ def worker(token,commands):
         client.add_view(unified)
         board=guild.PollBoard()
         client.add_view(board)
+        client.add_view(guild.SurveyButtons())
         lock=asyncio.Lock()
         def view35(g,force=False):
             events.put(('view35',(guild.display_roles(g),guild.display_members(g) if members else None,force)))
@@ -298,7 +299,15 @@ def worker(token,commands):
         async def on_disconnect():
             events.put(('status','연결 끊김 • 재연결 대기'))
         async with client:
+            from discord.ext import tasks
+            @tasks.loop(seconds=30)
+            async def watch_surveys():
+                if client.is_ready() and guild.SURVEY_FILE.exists():
+                    try: await guild.finish_surveys(client)
+                    except Exception as exc: events.put(('log','설문 마감 재시도 • '+type(exc).__name__))
+            watch_surveys.start()
             task=asyncio.create_task(client.start(token))
+            task.add_done_callback(lambda _:watch_surveys.cancel())
             while not task.done():
                 if stop.is_set():
                     task.cancel()
@@ -856,7 +865,7 @@ def main():
     pollbar.pack(fill='x',pady=3)
     opbutton(pollbar,'투표 만들기',compose393)
     opbutton(pollbar,'투표 안내판 게시·갱신',lambda:request('board394'))
-    ttk.Label(pollbar,text='건의및투표  ·  상시 버튼 4개',foreground=accent).pack(side='left')
+    ttk.Label(pollbar,text='건의및투표  ·  통합 설문 포함 5개',foreground=accent).pack(side='left')
     postbar=ttk.Frame(posts)
     postbar.pack(fill='x')
     postkey=ttk.Combobox(postbar,values=list(guild.TEMPLATES),state='readonly',width=16)
@@ -1126,7 +1135,7 @@ def main():
     ttk.Label(cloudtab,textvariable=state38,wraplength=720,padding=(0,9),foreground=accent).pack(anchor='w')
     row38=ttk.Frame(cloudtab)
     row38.pack(fill='x')
-    caption(cloudtab,'처음에는 기존 PC에서 첫 저장 → 앱 완전 종료 → 새 PC에서 불러오기 순서로 진행하세요.\n동기화 대상은 역할·채널 ID, 저장한 초안, 게시·직책 이력, 설정 백업, 수습 자동 지정 설정입니다.\nPC의 인증 정보와 개인 채널 대화는 제외됩니다. 같은 저장소에 접근하는 사람은 백업 내용을 볼 수 있습니다.')
+    caption(cloudtab,'처음에는 기존 PC에서 첫 저장 → 앱 완전 종료 → 새 PC에서 불러오기 순서로 진행하세요.\n동기화 대상은 통합 설문·응답, 역할·채널 ID, 저장한 초안, 게시·직책 이력, 설정 백업, 수습 자동 지정 설정입니다.\nPC의 인증 정보와 개인 채널 대화는 제외됩니다. 같은 저장소에 접근하는 사람은 백업 내용을 볼 수 있습니다.')
     tools38=ttk.Frame(cloudtab)
     tools38.pack(fill='x')
     caption(cloudtab,'충돌 시 자동 덮어쓰지 않습니다. 불러오기 전의 PC 데이터는 sync-backups에 보관합니다.\n복구는 로컬 파일에만 적용됩니다. 동기화된 다른 PC를 사용할 때는 이전 앱을 종료하세요.')
@@ -1238,7 +1247,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)

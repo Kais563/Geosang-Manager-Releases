@@ -700,7 +700,7 @@ def atomic_write(p,b):
 def local_info():
     return json.loads(SYNC_LOCAL.read_text('utf8')) if SYNC_LOCAL.exists() else {}
 def sync_path(n):
-    return n in ('__LOCAL_4__.json','post-drafts.json','staff-history.jsonl','probation.enabled') or bool(re.fullmatch(r'(?:posts/|before-|display-|permissions-)\d{8}-\d{6}-\d{6}\.json',n))
+    return n in ('surveys.json','__LOCAL_4__.json','post-drafts.json','staff-history.jsonl','probation.enabled') or bool(re.fullmatch(r'(?:posts/|before-|display-|permissions-)\d{8}-\d{6}-\d{6}\.json',n))
 def check_files(files):
     if not isinstance(files,dict) or not files: raise SyncIssue('빈 데이터는 저장할 수 없습니다.')
     for name,s in files.items():
@@ -941,7 +941,8 @@ BOARD_TEXT="""# 🗳️ __LOCAL_4__ 상단 건의 및 투표
 📊 **진행 중**  투표 링크를 눌러 Discord에서 참여하세요.
 📋 **종료된 투표**  결과와 원문을 확인하세요.
 
-조회 결과는 본인에게만 보입니다. 투표는 익명이 아닙니다."""
+📋 **통합 설문**  여러 문항을 한 번에 제출하고 마감 전 수정할 수 있습니다.
+일반 투표는 기명이며 통합 설문은 집계만 공개합니다."""
 NO_PING=discord.AllowedMentions.none()
 
 def board_access(i,staff=False):
@@ -1059,6 +1060,11 @@ class PollBoard(discord.ui.View):
         board_access(i,True)
         await i.response.send_modal(BoardForm(self,True))
 
+    @discord.ui.button(label='통합 설문 생성',emoji='📋',custom_id='board396:new',row=2,style=discord.ButtonStyle.primary)
+    async def survey(self,i,button):
+        board_access(i,True)
+        await i.response.send_modal(SurveyForm(self))
+
     async def listing(self,i,ended):
         await i.response.defer(ephemeral=True,thinking=True)
         rows=[]
@@ -1069,7 +1075,12 @@ class PollBoard(discord.ui.View):
             if done==ended: rows.append(poll_summary(m))
             if len(rows)>=6: break
         title='종료된 투표' if ended else '진행 중인 투표'
-        await private_reply(i,f'**{title}** · 최근 메시지 300개 중 봇 투표 최대 6개\n'+('\n'.join(rows) or '해당하는 투표가 없습니다.'))
+        extra=[f"📋 [{plain396(s['title'][:30])}](https://discord.com/channels/{ID}/{i.channel_id}/{key})" for key,s in sorted(surveys().items(),reverse=True) if s['channel']==i.channel_id and not s.get('removed') and expired(s)==ended][:4]
+        text=f'**{title}** · 통합 설문 4개 및 최근 메시지 300개 중 봇 투표 최대 6개\n'
+        for row in extra+rows:
+            if size36(text+row)>1950: break
+            text+=row+'\n'
+        await private_reply(i,text if extra or rows else '해당하는 투표가 없습니다.')
 
     @discord.ui.button(label='진행 중',emoji='📊',custom_id='board394:live',row=1)
     async def live(self,i,button):
@@ -1109,3 +1120,211 @@ async def install_board(g,board,confirm):
             try: await msg.pin(reason='상단 건의 및 투표 안내판')
             except discord.HTTPException: return '게시 완료 • 고정 실패. 메시지 고정 권한 확인 후 재시도하세요.\n'+msg.jump_url
         return '안내판 게시 및 고정 완료\n'+msg.jump_url
+
+# Discord multi-question surveys. Responses are private, not anonymous to backup administrators.
+SURVEY_FILE=Path('surveys.json')
+SURVEY_TITLE='신규 상단원 성장 지원 제도'
+SURVEY_INTRO='1차는 250레벨 음양사·염력사, 2차는 전설장수 제작용 영혼이 봉인된 호리병 지원입니다. 기간은 가입일 기준이며 2차는 제작 준비를 확인한 뒤 지급하는 안입니다. 다클라 포함 실제 이용자당 단계별 1회 지원합니다.'
+SURVEY_FORM="""지원 제도 도입 여부 | 찬성 | 일부 수정 후 찬성 | 반대 | 판단 보류
+지원품 지급 시기 | 1차 즉시 / 2차 7일 후 | 1차 7일 후 / 2차 14일 후 | 1차 7일 후 / 2차 30일 후 | 1차 14일 후 / 2차 30일 후 | 육성 진행도에 따라 지급
+지원 물품 구성 | 250 음양사·염력사 중 1기 + 호리병 4개 | 250 음양사·염력사 중 1기 + 호리병 2개 | 두 용병 모두 + 호리병 4개 | 두 용병 중 1기만 지원 | 기타 (건의 등록)"""
+SURVEY_PREFIX='📋 **통합 설문**'
+SURVEY_PRIVACY='계정당 1회 · 마감 전 수정 가능 · 공개 결과는 집계만 표시합니다. 계정 구분값과 응답은 봇 PC에 저장하며 동기화 시 비공개 백업에도 남습니다.'
+
+def surveys():
+    return json.loads(SURVEY_FILE.read_text('utf8')) if SURVEY_FILE.exists() else {}
+
+def write_survey(key,s):
+    db=surveys()
+    db[key]=s
+    atomic_write(SURVEY_FILE,canonical(db))
+
+def parse_survey(title,body,form,hours):
+    if not title.strip() or hours not in ('1','4','8','24','48','72','168'):
+        raise ValueError('제목과 기간을 확인하세요.')
+    if re.search(r'github_pat_|gh[pousr]_|-----BEGIN |[\w-]{22,}\.[\w-]{6,}\.[\w-]{24,}',title+body+form):
+        raise ValueError('인증 정보로 보이는 내용은 게시할 수 없습니다.')
+    questions=[]
+    for line in form.splitlines():
+        if not line.strip(): continue
+        parts=[x.strip() for x in line.split('|')]
+        if not 3<=len(parts)<=11 or any(not v or size36(v)>70 for v in parts):
+            raise ValueError('문항마다 질문 | 보기1 | 보기2 형식으로 보기를 2~10개 입력하세요. 항목당 70자까지 가능합니다.')
+        if len(set(v.casefold() for v in parts[1:]))!=len(parts)-1:
+            raise ValueError('중복된 보기를 수정하세요.')
+        questions.append(parts)
+    if not 2<=len(questions)<=3 or len(set(q[0] for q in questions))!=len(questions):
+        raise ValueError('서로 다른 질문을 2~3줄 입력하세요.')
+    s=dict(title=title.strip(),body=body.strip(),questions=questions,hours=int(hours),votes={},salt=uuid.uuid4().hex)
+    if size36(survey_results(s)) + 50*sum(len(q) for q in questions)>3800:
+        raise ValueError('결과 표시를 위해 보기 수나 길이를 줄여 주세요.')
+    return s
+
+def expired(s): return time.time()>=s['end']
+def voter(s,uid): return digest([s['salt'],str(uid)])
+def skip_allowed(s): return '반대' in s['questions'][0][1:]
+def accept_vote(s,uid,values):
+    if expired(s): raise ValueError('마감된 설문입니다.')
+    if len(values)!=len(s['questions']): raise ValueError('문항이 변경되었습니다.')
+    for j,(q,v) in enumerate(zip(s['questions'],values)):
+        if j and v is None and s['questions'][0][1+values[0]]=='반대': continue
+        if type(v)!=int or not 0<=v<len(q)-1: raise ValueError(f'{j+1}번 문항을 선택하세요.')
+    s['votes'][voter(s,uid)]=list(values)
+
+def plain396(t): return discord.utils.escape_markdown(discord.utils.escape_mentions(t))
+def survey_results(s):
+    if 'result' in s: return s['result']
+    lines=[f"**{plain396(s['title'])}** · 참여 {len(s['votes'])}명"]
+    for j,(q,*opts) in enumerate(s['questions']):
+        vals=[v[j] for v in s['votes'].values() if v[j] is not None]
+        counts=[vals.count(n) for n in range(len(opts))]
+        lines.append(f"\n**{j+1}. {plain396(q)}** · 응답 {len(vals)}명")
+        for opt,n in zip(opts,counts):
+            badge='🏆 ' if n and n==max(counts) else ''
+            lines.append(f"{badge}{plain396(opt)} — {n}표 ({100*n/max(1,len(vals)):.1f}%)")
+    return '\n'.join(lines)
+
+def survey_text(s):
+    txt=f"{SURVEY_PREFIX} · {plain396(s['title'])}\n{plain396(s['body'])}\n"
+    txt+='\n'.join(f"{n}. {plain396(q[0])}" for n,q in enumerate(s['questions'],1))
+    if skip_allowed(s): txt+='\n첫 문항에서 반대 선택 시 이후 문항은 선택 사항입니다.'
+    if 'end' in s:
+        txt+=f"\n마감 <t:{s['end']}:f> · {s['hours']}시간 · 참여 {len(s['votes'])}명"
+    return txt+'\n'+SURVEY_PRIVACY
+
+def get_survey(i,key):
+    board_access(i)
+    s=surveys().get(key)
+    if not s or s['channel']!=i.channel_id: raise ValueError('설문 데이터가 없습니다. 봇 PC 동기화를 확인하세요.')
+    return s
+
+class SurveyBase(discord.ui.View):
+    async def on_error(self,i,error,item): await board_error(i,error)
+
+class Vote396(SurveyBase):
+    def __init__(self,s,key,uid):
+        super().__init__(timeout=600)
+        self.key=key
+        self.uid=uid
+        self.prev=s['votes'].get(voter(s,uid))
+        self.values=list(self.prev or [None]*len(s['questions']))
+        for j,(q,*opts) in enumerate(s['questions']):
+            choices=[discord.SelectOption(label=a,value=str(n),default=n==self.values[j]) for n,a in enumerate(opts)]
+            if j and skip_allowed(s): choices.append(discord.SelectOption(label='건너뛰기 (반대 선택 시)',value='skip'))
+            pick=discord.ui.Select(placeholder=f'{j+1}. {q}',options=choices,row=j)
+            async def choose(i,index=j,menu=pick):
+                val=menu.values[0]
+                self.values[index]=None if val=='skip' else int(val)
+                await i.response.defer()
+            pick.callback=choose
+            self.add_item(pick)
+
+    async def interaction_check(self,i): return i.user.id==self.uid
+
+    @discord.ui.button(label='최종 제출',style=discord.ButtonStyle.success,row=3)
+    async def submit(self,i,button):
+        s=get_survey(i,self.key)
+        if s['votes'].get(voter(s,i.user.id))!=self.prev:
+            raise ValueError('다른 창에서 수정했습니다. 참여 화면을 다시 여세요.')
+        accept_vote(s,i.user.id,self.values)
+        write_survey(self.key,s)
+        self.stop()
+        await i.response.edit_message(content='응답을 저장했습니다. 마감 전까지 참여 버튼으로 수정할 수 있습니다.',view=None)
+
+    @discord.ui.button(label='취소',row=3)
+    async def cancel(self,i,button):
+        self.stop()
+        await i.response.edit_message(content='변경하지 않았습니다.',view=None)
+
+class SurveyButtons(SurveyBase):
+    def __init__(self): super().__init__(timeout=None)
+
+    @discord.ui.button(label='참여·수정',emoji='🗳️',custom_id='survey396:vote',style=discord.ButtonStyle.primary)
+    async def vote(self,i,button):
+        key=str(i.message.id)
+        s=get_survey(i,key)
+        if expired(s): raise ValueError('설문이 종료되었습니다. 결과 확인을 이용하세요.')
+        lines=[f'{j}. {plain396(q[0])}' for j,q in enumerate(s['questions'],1)]
+        await i.response.send_message('**내 응답** · 각 항목을 선택한 후 최종 제출하세요.\n'+'\n'.join(lines),ephemeral=True,view=Vote396(s,key,i.user.id),allowed_mentions=NO_PING)
+
+    @discord.ui.button(label='결과 확인',emoji='📊',custom_id='survey396:results')
+    async def results(self,i,button):
+        s=get_survey(i,str(i.message.id))
+        await private_reply(i,('최종 결과' if expired(s) else '현재 집계')+'\n'+survey_results(s))
+
+class Confirm396(SurveyBase):
+    def __init__(self,s,board,uid):
+        super().__init__(timeout=300)
+        self.s,self.board,self.uid=s,board,uid
+        self.sent=False
+
+    @discord.ui.button(label='통합 설문 게시',style=discord.ButtonStyle.success)
+    async def publish(self,i,button):
+        if i.user.id!=self.uid: raise ValueError('작성자만 게시할 수 있습니다.')
+        await i.response.defer()
+        async with self.board.lock:
+            board_access(i,True)
+            s=self.s
+            if self.sent or any(x['title']==s['title'] and not expired(x) for x in surveys().values()):
+                raise ValueError('이미 게시했거나 같은 제목의 설문이 진행 중입니다.')
+            s.update(end=int(time.time())+s['hours']*3600,channel=i.channel_id)
+            msg=await i.channel.send(survey_text(s),allowed_mentions=NO_PING,view=SurveyButtons())
+            self.sent=True
+            try: write_survey(str(msg.id),s)
+            except Exception:
+                await msg.edit(content='저장 실패로 설문을 취소했습니다.',view=None)
+                raise
+            self.stop()
+            await i.edit_original_response(content='게시 완료 • '+msg.jump_url,view=None)
+
+    @discord.ui.button(label='취소')
+    async def cancel(self,i,button):
+        self.stop()
+        await i.response.edit_message(content='게시하지 않았습니다.',view=None)
+
+class SurveyForm(discord.ui.Modal,title='통합 설문 만들기'):
+    title_box=discord.ui.TextInput(label='제목',default=SURVEY_TITLE,max_length=70)
+    intro=discord.ui.TextInput(label='안내문',default=SURVEY_INTRO,style=discord.TextStyle.paragraph,required=False,max_length=400)
+    items=discord.ui.TextInput(label='한 줄에 한 문항 · 질문 | 보기1 | 보기2',default=SURVEY_FORM,style=discord.TextStyle.paragraph,max_length=900)
+    hours=discord.ui.TextInput(label='시간 · 1, 4, 8, 24, 48, 72, 168',default='48',max_length=3)
+    def __init__(self,board):
+        super().__init__(timeout=900)
+        self.board=board
+    async def on_error(self,i,error): await board_error(i,error)
+    async def on_submit(self,i):
+        board_access(i,True)
+        s=parse_survey(self.title_box.value,self.intro.value,self.items.value,self.hours.value.strip())
+        preview=survey_text(s)+f"\n기간 {s['hours']}시간\n"+'\n'.join(f"{j}. "+' / '.join(plain396(o) for o in q[1:]) for j,q in enumerate(s['questions'],1))
+        if size36(preview)>1950 or size36(survey_results(s))+300>1950: raise ValueError('안내문이나 선택지를 줄여 주세요.')
+        await i.response.send_message(preview,ephemeral=True,view=Confirm396(s,self.board,i.user.id),allowed_mentions=NO_PING)
+
+async def finish_surveys(client):
+    for key,s in surveys().items():
+        if s.get('done') or (not expired(s) and s.get('shown',0)==len(s['votes'])): continue
+        c=client.get_channel(s['channel'])
+        if not c or c.guild.id!=ID: continue
+        try:
+            msg=await c.fetch_message(int(key))
+            if msg.author.id!=c.guild.me.id or not msg.content.startswith(SURVEY_PREFIX): continue
+            s=surveys()[key]
+            if not expired(s):
+                count=len(s['votes'])
+                await msg.edit(content=survey_text(s),allowed_mentions=NO_PING)
+                fresh=surveys()[key]
+                fresh['shown']=count
+                write_survey(key,fresh)
+                continue
+            result=survey_results(s)
+            await msg.edit(content=SURVEY_PREFIX+' · 마감\n'+result,view=Closed396(),allowed_mentions=NO_PING)
+            s.update(done=True,result=result,votes={})
+            write_survey(key,s)
+        except discord.NotFound:
+            s=surveys()[key]
+            s.update(done=True,removed=True,result=survey_results(s),votes={})
+            write_survey(key,s)
+        except discord.HTTPException: continue
+
+class Closed396(SurveyButtons):
+    def __init__(self):
+        super().__init__()
+        self.vote.disabled=True
