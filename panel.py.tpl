@@ -391,26 +391,42 @@ def main():
         auto_state.set('자동 업데이트   '+('켜짐 · 10분 간격' if M.config().get('github') else '꺼짐'))
     autolabel()
     strip=ttk.Frame(shell)
-    strip.pack(fill='x',pady=(14,12))
+    strip.pack(fill='x',pady=(8,9))
     def tile(parent,i,key,var):
         parent.columnconfigure(i,weight=1,uniform='tiles')
-        f=tk.Frame(parent,bg=surface,padx=13,pady=10)
+        f=tk.Frame(parent,bg=surface,padx=11,pady=5)
         f.grid(row=0,column=i,sticky='nsew',padx=3)
-        tk.Label(f,text=key,bg=surface,fg=muted,anchor='w').pack(fill='x')
+        tk.Label(f,text=key,bg=surface,fg=muted,anchor='w').pack(side='left',padx=(0,9))
         t=tk.Label(f,textvariable=var,bg=surface,fg=accent,anchor='w',justify='left',font=('Malgun Gothic',11,'bold'))
         t.pack(fill='x')
-        f.bind('<Configure>',lambda e:t.configure(wraplength=max(120,e.width-30)))
+        f.bind('<Configure>',lambda e:t.configure(wraplength=max(120,e.width-115)))
     tile(strip,0,'Discord',status)
     tile(strip,1,'GitHub',gitstate)
     tile(strip,2,'저장소 버전',latest)
     notice=tk.StringVar(value='변경 사항은 미리보기에서 승인한 뒤 적용됩니다.')
     ttk.Label(shell,textvariable=notice,foreground=muted,wraplength=730).pack(side='bottom',fill='x',pady=(9,0))
-    book=ttk.Notebook(shell)
-    book.pack(fill='both',expand=True)
-    def tab(title):
-        p=ttk.Frame(book,padding=(4,14))
-        book.add(p,text=title)
-        return p
+    style.configure('Main.TNotebook.Tab',padding=(15,8),font=('Malgun Gothic',11,'bold'))
+    style.configure('Sub.TNotebook.Tab',padding=(12,5))
+    style.map('Sub.TNotebook.Tab',background=[('selected','#293951')],foreground=[('selected',fg)])
+    mainnav=ttk.Notebook(shell,style='Main.TNotebook')
+    mainnav.pack(fill='both',expand=True)
+    pages={}
+    for section,titles in [
+        ('서버 관리',('채널 현황','권한 관리','작업 기록')),
+        ('상단원',('멤버','개인공간')),
+        ('역할·직책',('역할 관리','직책 설정','역할 표시')),
+        ('게시·투표',('게시글 관리','투표 관리')),
+        ('설정',('연결 설정','동기화','업데이트'))]:
+        group=ttk.Notebook(mainnav,style='Sub.TNotebook',padding=(0,7,0,0))
+        mainnav.add(group,text=section)
+        for title in titles:
+            page=ttk.Frame(group,padding=(5,10,5,2))
+            group.add(page,text=title)
+            pages[title]=page
+    def tab(title): return pages[title]
+    def navigate(page):
+        mainnav.select(page.master)
+        page.master.select(page)
     channels=tab('채널 현황')
     personal=tab('개인공간')
     roles=tab('역할 관리')
@@ -473,7 +489,7 @@ def main():
         for var,val in zip(flags,states): var.set(val)
         posted.set(post)
         draw()
-    caption(box,'Discord 봇 토큰   ·   GitHub 토큰은 업데이트 탭에서 관리하세요.')
+    caption(box,'Discord 봇 연결   ·   데이터 저장소 인증은 설정 → 동기화에서 관리합니다.')
     row=ttk.Frame(box)
     row.pack(fill='x')
     entry=ttk.Entry(row,show='●',exportselection=False)
@@ -514,7 +530,7 @@ def main():
         nonlocal pending
         if busy or changing or syncbusy: return
         if flag38.exists() and leased<=time.time():
-            book.select(cloudtab)
+            navigate(cloudtab)
             return log('먼저 지금 동기화를 눌러 이 PC의 사용권을 확인하세요.')
         manual=t is None
         if manual: t=entry.get().strip()
@@ -675,7 +691,6 @@ def main():
     def recolor():
         color=colorchooser.askcolor(title=paint.get(),parent=root)[1]
         if color: request(('paint',paint.get(),color))
-    opbutton(styleRow,'운영진 채널 권한 미리보기',lambda:request(('private',)))
     opbutton(styleRow,'선택 역할 색상',recolor)
     caption(manage,'직책 변경 이력   ·   이 프로그램에서 처리한 최근 100건과 권한·색상 변경 기록')
     audit=ScrolledText(manage,wrap='word',state='disabled',relief='flat',bg=surface,fg=fg,height=5,padx=8,pady=6)
@@ -874,16 +889,28 @@ def main():
             request(args)
         ttk.Label(bottom,text='기명 투표 · 기존 글 유지 · 전체 알림 차단').pack(side='left')
         ttk.Button(bottom,text='게시 전 확인',command=submit).pack(side='right')
-    pollbar=ttk.Frame(posts)
-    pollbar.pack(fill='x',pady=3)
-    opbutton(pollbar,'투표 만들기',compose393)
-    opbutton(pollbar,'투표 안내판 게시·갱신',lambda:request('board394'))
-    pollbar=ttk.Frame(posts)
-    pollbar.pack(fill='x',pady=2)
-    opbutton(pollbar,'초대 권한 점검',lambda:request('invite310'))
-    opbutton(pollbar,'서버로그 봇만 작성',lambda:request('log310'))
-    opbutton(pollbar,'공지·규칙 쓰기 제한',lambda:request('notice398'))
-    opbutton(pollbar,'전체 채널 권한 점검',lambda:request('audit398'))
+    def section311(parent,title):
+        ttk.Label(parent,text=title,font=('Malgun Gothic',11,'bold'),foreground=accent).pack(anchor='w',pady=(6,5))
+    def action311(parent,title,helptext,label,callback):
+        row=tk.Frame(parent,bg=surface,padx=12,pady=4)
+        row.pack(fill='x',pady=2)
+        opbutton(row,label,callback)
+        tk.Label(row,text=title,anchor='w',bg=surface,fg=fg,font=('Malgun Gothic',10,'bold')).pack(fill='x')
+        tk.Label(row,text=helptext,anchor='w',bg=surface,fg=muted).pack(fill='x')
+    rights=tab('권한 관리')
+    section311(rights,'권한 점검   ·   서버 설정을 변경하지 않습니다')
+    action311(rights,'전체 채널','채널별 읽기·쓰기와 음성 채널 접속·발언 권한을 확인합니다.','전체 채널 권한 점검',lambda:request('audit398'))
+    action311(rights,'초대 코드','초대할 수 있는 역할과 멤버를 확인합니다.','초대 권한 점검',lambda:request('invite310'))
+    section311(rights,'권한 변경   ·   미리보기에서 승인한 후 적용됩니다')
+    action311(rights,'공지사항과 상단규칙','대방·운영진과 관리 봇만 글을 작성하도록 설정합니다.','공지·규칙 쓰기 제한',lambda:request('notice398'))
+    action311(rights,'서버로그','읽기 권한을 유지하고 상단 관리 봇만 게시하도록 설정합니다.','서버로그 봇만 작성',lambda:request('log310'))
+    action311(rights,'운영진 전용 채널','대방·운영진과 관리 봇만 볼 수 있도록 설정합니다.','운영진 권한 설정',lambda:request(('private',)))
+    ttk.Label(rights,text='서버 소유자와 관리자 권한 보유자는 채널 제한에서 제외됩니다.',foreground=muted).pack(anchor='w')
+    polls311=tab('투표 관리')
+    section311(polls311,'투표와 건의')
+    action311(polls311,'새 투표','질문과 선택지, 투표 기간을 정하고 게시 전 내용을 확인합니다.','투표 만들기',compose393)
+    action311(polls311,'건의및투표 안내판','건의 등록과 통합 설문을 이용할 안내판을 게시하거나 갱신합니다.','안내판 게시·갱신',lambda:request('board394'))
+    caption(polls311,'통합 설문은 디스코드 건의및투표 채널의 안내판에서 만들 수 있습니다.')
     postbar=ttk.Frame(posts)
     postbar.pack(fill='x')
     postkey=ttk.Combobox(postbar,values=list(guild.TEMPLATES),state='readonly',width=16)
@@ -980,7 +1007,7 @@ def main():
     from tkinter import filedialog
     from PIL import Image,ImageDraw
     root.title('상단 관리인   /   __LOCAL_4__    '+M.config()['current'])
-    root.geometry('1100x765')
+    root.geometry(f'{min(1100,root.winfo_screenwidth()-36)}x{min(790,root.winfo_screenheight()-80)}')
     root.minsize(790,610)
     active=False
     changing=False
@@ -1219,7 +1246,7 @@ def main():
                 if mode=='release': leased=0
             state38.set(error)
             log(error)
-            if mode=='boot': book.select(cloudtab)
+            if mode=='boot': navigate(cloudtab)
             return
         msg,changed,until=result
         if mode!='test':
@@ -1231,7 +1258,7 @@ def main():
         log(msg)
         if mode in ('first','pull','boot','on'):
             try: saved_token=load()
-            except Exception: book.select(box)
+            except Exception: navigate(box)
             else:
                 remember.set(True)
                 begin(saved_token)
@@ -1265,8 +1292,12 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
-        ttk.Label(updates,text=item,padding=5).pack(anchor='w')
+    changes311=ScrolledText(updates,wrap='word',height=5,bg=surface,fg=fg,relief='flat',padx=12,pady=8,spacing3=6)
+    changes311.pack(fill='both',expand=True)
+    for item in ['3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+        changes311.insert('end',item+'\n')
+    changes311.configure(state='disabled')
+    changes311.yview_moveto(0)
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
 
@@ -1411,7 +1442,7 @@ def main():
         try:
             saved=load()
         except Exception as e:
-            book.select(box)
+            navigate(box)
             entry.focus_set()
             if getattr(e,'winerror',0)!=1168: log('저장된 토큰을 불러올 수 없습니다. 직접 입력하세요.')
         else:
