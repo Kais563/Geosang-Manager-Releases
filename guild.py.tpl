@@ -931,3 +931,181 @@ async def send_poll393(g,key,body,question,answers,hours,multi,confirm):
     try: record('투표 게시',msg.id,'',msg.jump_url)
     except OSError: return '게시 완료 • 작업 기록 저장 실패\n'+msg.jump_url
     return '투표 게시 완료\n'+msg.jump_url
+
+BOARD_KEY='건의및투표'
+BOARD_TEXT="""# 🗳️ __LOCAL_4__ 상단 건의 및 투표
+상단 운영과 지원 제도, 이벤트에 관한 의견을 남겨 주세요.
+
+📝 **건의 등록**  닉네임과 내용이 이 채널에 공개됩니다.
+🗳️ **투표 생성**  서버 소유자·대방·운영진 전용입니다.
+📊 **진행 중**  투표 링크를 눌러 Discord에서 참여하세요.
+📋 **종료된 투표**  결과와 원문을 확인하세요.
+
+조회 결과는 본인에게만 보입니다. 투표는 익명이 아닙니다."""
+NO_PING=discord.AllowedMentions.none()
+
+def board_access(i,staff=False):
+    g=i.guild
+    d=read()
+    if not g or g.id!=ID or i.channel_id!=d.get('boardChannel') or not d.get('boardMessage'):
+        raise ValueError('건의및투표 채널에서 최신 안내판을 이용하세요.')
+    if not i.permissions.view_channel or not i.permissions.read_message_history:
+        raise ValueError('채널 보기와 기록 읽기 권한이 필요합니다.')
+    if staff and i.user.id!=g.owner_id:
+        if not any(r.name in STAFF[:2] and not r.managed and d.get(r.name,r.id)==r.id and
+                   sum(x.name==r.name for x in g.roles)==1 for r in i.user.roles):
+            raise ValueError('서버 소유자·대방·운영진만 투표를 만들 수 있습니다.')
+    if staff and poll_target393(g,BOARD_KEY).id!=i.channel_id:
+        raise ValueError('투표 채널 설정을 확인하세요.')
+
+async def private_reply(i,text):
+    send=i.followup.send if i.response.is_done() else i.response.send_message
+    await send(text,ephemeral=True,allowed_mentions=NO_PING)
+
+async def board_error(i,e):
+    if isinstance(e,ValueError): msg=str(e)
+    elif isinstance(e,discord.Forbidden): msg='봇의 채널 보기·기록 읽기·보내기·투표 권한을 확인하세요.'
+    else: msg='처리 결과를 채널에서 확인한 뒤 다시 시도하세요. '+type(e).__name__
+    await private_reply(i,msg)
+
+def poll_summary(m):
+    p=m.poll
+    title=discord.utils.escape_markdown(p.question.replace('\n',' ')[:42])
+    text=f'[{title}]({m.jump_url})'
+    if p.is_finalised():
+        top=max((a.vote_count or 0 for a in p.answers),default=0)
+        winners=[a.text for a in p.answers if a.vote_count==top]
+        if not top: return text+' · 득표 없음'
+        if len(winners)>1: return text+f' · 공동 1위 {len(winners)}개 ({top}표)'
+        return text+' · '+discord.utils.escape_markdown(winners[0][:22])+f' ({top}표)'
+    if p.expires_at:
+        return text+(' · 집계 중' if p.expires_at<=discord.utils.utcnow() else ' · 마감 '+discord.utils.format_dt(p.expires_at,'R'))
+    return text
+
+class BoardForm(discord.ui.Modal):
+    def __init__(self,board,poll):
+        super().__init__(title='새 투표 게시' if poll else '건의 등록 · 닉네임과 내용 공개',timeout=600)
+        self.board=board
+        self.poll_mode=poll
+        def add(label,length,default=None,paragraph=False,required=True):
+            item=discord.ui.TextInput(label=label,max_length=length,required=required,default=default,
+                    style=discord.TextStyle.paragraph if paragraph else discord.TextStyle.short)
+            self.add_item(item)
+            return item
+        self.subject=add('투표 질문' if poll else '건의 제목',300 if poll else 70)
+        self.body=add('안내문 (선택)' if poll else '건의 내용 · 제출 즉시 공개',1100,paragraph=True,required=not poll)
+        if poll:
+            self.answers=add('보기 2~10개 · 한 줄에 하나씩, 각 55자 이내',600,paragraph=True)
+            self.hours=add('기간 (시간) · 1, 4, 8, 24, 72, 168 중 선택',3,'168')
+            self.multi=add('선택 방식 · 단일 또는 복수',2,'단일')
+
+    async def on_submit(self,i):
+        await i.response.defer(ephemeral=True,thinking=True)
+        async with self.board.lock:
+            board_access(i,self.poll_mode)
+            title=self.subject.value.strip()
+            body=self.body.value.strip()
+            if not title: raise ValueError('제목을 입력하세요.')
+            if self.poll_mode:
+                mode=self.multi.value.strip()
+                if mode not in ('단일','복수'): raise ValueError('단일 또는 복수를 입력하세요.')
+                hours=self.hours.value.strip()
+                if not hours.isdecimal(): raise ValueError('기간을 시간 단위 숫자로 입력하세요.')
+                answers=tuple(a.strip() for a in self.answers.value.splitlines() if a.strip())
+                async def approved(_):
+                    board_access(i,True)
+                    return True
+                result=await send_poll393(i.guild,BOARD_KEY,body,title,answers,int(hours),mode=='복수',approved)
+            else:
+                if not body: raise ValueError('건의 내용을 입력하세요.')
+                if not i.permissions.send_messages: raise ValueError('채널에 메시지를 작성할 권한이 필요합니다.')
+                now=asyncio.get_running_loop().time()
+                if self.board.next_time.get(i.user.id,0)>now: raise ValueError('건의는 1분에 한 번 등록할 수 있습니다.')
+                safe=discord.utils.escape_markdown
+                content=f'### 📝 {safe(title)}\n작성자 <@{i.user.id}>\n{safe(body)}'
+                if size36(content)>2000: raise ValueError('건의 내용을 조금 줄여 주세요.')
+                msg=await i.channel.send(content,allowed_mentions=NO_PING,suppress_embeds=True)
+                self.board.next_time[i.user.id]=now+60
+                result='건의 등록 완료 • '+msg.jump_url
+                if i.app_permissions.create_public_threads:
+                    try: await msg.create_thread(name=('건의 · '+title)[:70])
+                    except discord.HTTPException: result+='\n토론 스레드는 생성되지 않았습니다.'
+            await private_reply(i,result)
+
+    async def on_error(self,i,error):
+        await board_error(i,error)
+
+class PollBoard(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+        self.lock=asyncio.Lock()
+        self.next_time={}
+
+    async def interaction_check(self,i):
+        board_access(i)
+        if i.message.id!=read().get('boardMessage') or i.message.author.id!=i.guild.me.id:
+            raise ValueError('현재 고정한 안내판을 이용하세요.')
+        return True
+
+    async def on_error(self,i,error,item):
+        await board_error(i,error)
+
+    @discord.ui.button(label='건의 등록',emoji='📝',custom_id='board394:idea',row=0)
+    async def idea(self,i,button):
+        await i.response.send_modal(BoardForm(self,False))
+
+    @discord.ui.button(label='투표 생성',emoji='🗳️',style=discord.ButtonStyle.primary,custom_id='board394:poll',row=0)
+    async def create(self,i,button):
+        board_access(i,True)
+        await i.response.send_modal(BoardForm(self,True))
+
+    async def listing(self,i,ended):
+        await i.response.defer(ephemeral=True,thinking=True)
+        rows=[]
+        async for m in i.channel.history(limit=300):
+            p=m.poll
+            if m.author.id!=i.guild.me.id or not p: continue
+            done=p.is_finalised() or bool(p.expires_at and p.expires_at<=discord.utils.utcnow())
+            if done==ended: rows.append(poll_summary(m))
+            if len(rows)>=6: break
+        title='종료된 투표' if ended else '진행 중인 투표'
+        await private_reply(i,f'**{title}** · 최근 메시지 300개 중 봇 투표 최대 6개\n'+('\n'.join(rows) or '해당하는 투표가 없습니다.'))
+
+    @discord.ui.button(label='진행 중',emoji='📊',custom_id='board394:live',row=1)
+    async def live(self,i,button):
+        await self.listing(i,False)
+
+    @discord.ui.button(label='종료된 투표',emoji='📋',custom_id='board394:past',row=1)
+    async def past(self,i,button):
+        await self.listing(i,True)
+
+async def install_board(g,board,confirm):
+    c=poll_target393(g,BOARD_KEY)
+    d=read()
+    if d.get('boardChannel',c.id)!=c.id: raise ValueError('기존 안내판 채널이 다릅니다.')
+    if not await confirm('# '+c.name+' 안내판 게시 및 고정\n기존 안내판이 있으면 해당 글만 갱신합니다.\n\n'+BOARD_TEXT): return
+    async with board.lock:
+        if poll_target393(g,BOARD_KEY).id!=c.id: raise ValueError('채널이 변경되었습니다.')
+        d=read()
+        msg=None
+        if d.get('boardMessage'):
+            try: msg=await c.fetch_message(d['boardMessage'])
+            except discord.NotFound: pass
+        if not msg:
+            async for candidate in c.history(limit=100):
+                if candidate.author.id==g.me.id and candidate.content==BOARD_TEXT:
+                    msg=candidate
+                    break
+        if msg:
+            if msg.author.id!=g.me.id or not msg.content.startswith('# 🗳️ __LOCAL_4__ 상단 건의 및 투표'):
+                raise ValueError('기존 메시지가 안내판이 아니므로 갱신을 중단했습니다.')
+            msg=await msg.edit(content=BOARD_TEXT,view=board,allowed_mentions=NO_PING)
+        else:
+            msg=await c.send(BOARD_TEXT,view=board,allowed_mentions=NO_PING)
+        d=read()
+        d.update(boardChannel=c.id,boardMessage=msg.id)
+        save(d)
+        if not msg.pinned:
+            try: await msg.pin(reason='상단 건의 및 투표 안내판')
+            except discord.HTTPException: return '게시 완료 • 고정 실패. 메시지 고정 권한 확인 후 재시도하세요.\n'+msg.jump_url
+        return '안내판 게시 및 고정 완료\n'+msg.jump_url
