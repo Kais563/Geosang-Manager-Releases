@@ -220,6 +220,16 @@ def worker(token,commands):
                 events.put(('snapshot',snapshot_for(g)))
                 return
             if isinstance(mode,tuple): return await personnel(g,mode)
+            if mode in ('notice398','audit398'):
+                try:
+                    async with lock:
+                        if mode=='notice398':
+                            result=await guild.restrict398(g,confirm)
+                            if result: events.put(('notice398',result))
+                        events.put(('audit398',await guild.audit398(g)))
+                except (ValueError,discord.HTTPException,OSError) as exc:
+                    events.put(('notice398',str(exc)))
+                return
             if mode=='board394':
                 try:
                     result=await guild.install_board(g,board,confirm)
@@ -865,7 +875,8 @@ def main():
     pollbar.pack(fill='x',pady=3)
     opbutton(pollbar,'투표 만들기',compose393)
     opbutton(pollbar,'투표 안내판 게시·갱신',lambda:request('board394'))
-    ttk.Label(pollbar,text='건의및투표  ·  통합 설문 포함 5개',foreground=accent).pack(side='left')
+    opbutton(pollbar,'공지·규칙 쓰기 제한',lambda:request('notice398'))
+    opbutton(pollbar,'전체 채널 권한 점검',lambda:request('audit398'))
     postbar=ttk.Frame(posts)
     postbar.pack(fill='x')
     postkey=ttk.Combobox(postbar,values=list(guild.TEMPLATES),state='readonly',width=16)
@@ -1247,7 +1258,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
@@ -1271,6 +1282,18 @@ def main():
                 if k==selected[0]: replace36(val)
                 else: log('채널이 변경되어 불러오기를 취소했습니다.')
             elif kind=='role_error39': messagebox.showwarning('서버 적용 확인',x,parent=root)
+            elif kind=='notice398':
+                log(x)
+                messagebox.showinfo('상단 안내 권한',x,parent=root)
+            elif kind=='audit398':
+                w=tk.Toplevel(root)
+                w.title('전체 채널 권한 점검')
+                from tkinter.scrolledtext import ScrolledText
+                report=ScrolledText(w,width=90,height=30,wrap='word')
+                report.pack(fill='both',expand=True)
+                report.insert('end',x)
+                report.configure(state='disabled')
+                log('채널별 권한 점검 완료')
             elif kind=='pollResult':
                 log(x)
                 messagebox.showinfo('Discord 투표',x,parent=root)

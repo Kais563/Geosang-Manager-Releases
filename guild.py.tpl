@@ -1359,3 +1359,98 @@ class Closed396(SurveyButtons):
     def __init__(self):
         super().__init__()
         self.vote.disabled=True
+
+NOTICE398=('공지사항','상단규칙')
+WRITE398=('send_messages','send_messages_in_threads','create_public_threads','create_private_threads')
+def norm398(s): return re.sub('[^가-힣A-Za-z0-9]','',s).lower()
+def bits398(ov):
+    return sorted((t.id,*[p.value for p in o.pair()]) for t,o in ov.items())
+async def plan398(g):
+    if not g.me: raise ValueError('봇 멤버 정보를 확인할 수 없습니다.')
+    trusted=[known(g,n) for n in STAFF[:2]]
+    channels=await g.fetch_channels()
+    cats=[c.id for c in channels if isinstance(c,discord.CategoryChannel) and norm398(c.name) in ('information상단안내','상단안내','information')]
+    if len(cats)!=1: raise ValueError('상단 안내 카테고리가 없거나 중복됩니다.')
+    rows=[]
+    for name in NOTICE398:
+        found=[c for c in channels if isinstance(c,discord.TextChannel) and c.category_id==cats[0] and norm398(c.name)==name]
+        if len(found)!=1 or read().get('channel:'+name,found[0].id)!=found[0].id:
+            raise ValueError(name+' 채널 이름·중복·저장 ID를 확인하세요.')
+        c=found[0]
+        ov=c.overwrites
+        before=bits398(ov)
+        if before!=sorted((o.id,o.allow,o.deny) for o in c._overwrites) or any(not isinstance(t,(discord.Role,discord.Member)) for t in ov):
+            raise ValueError(name+' 권한 대상 일부를 확인할 수 없습니다. 멤버 조회 설정을 확인하세요.')
+        for t in [g.default_role,*trusted,g.me]: ov.setdefault(t,discord.PermissionOverwrite())
+        for t,o in list(ov.items()):
+            for flag in WRITE398:
+                if t==g.default_role: setattr(o,flag,False)
+                elif t in trusted: setattr(o,flag,True)
+                elif t==g.me: setattr(o,flag,flag=='send_messages')
+                elif getattr(o,flag) is True: setattr(o,flag,None)
+            if o.is_empty(): del ov[t]
+        after=bits398(ov)
+        p=c.permissions_for(g.me)
+        if before!=after and not (p.view_channel and p.manage_roles and p.manage_channels):
+            raise ValueError(name+' 봇의 채널 보기·채널 관리·역할 관리 권한을 확인하세요.')
+        rows.append((c,ov,before,after))
+    return rows
+
+async def restrict398(g,confirm):
+    rows=await plan398(g)
+    signature=lambda rs:[(c.id,c.category_id,b,a) for c,_,b,a in rs]
+    changed=[c.name for c,_,b,a in rows if b!=a]
+    if not changed: return '두 채널 모두 이미 쓰기 제한이 설정되어 있습니다.'
+    if not await confirm('상단 안내 • '+', '.join(changed)+'\n대방·운영진만 글과 스레드 작성 허용, 현재 봇은 게시 허용\n다른 역할·개인의 별도 쓰기 허용 해제, 개인별 거부 유지\n보기·기록 권한 유지, 카테고리 권한 동기화가 풀릴 수 있습니다.\n서버 소유자·관리자는 제한되지 않습니다.'): return
+    fresh=await plan398(g)
+    if signature(rows)!=signature(fresh): raise ValueError('권한 변경 감지 • 다시 점검하세요.')
+    Path('permissions-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json').write_text(json.dumps(signature(fresh)),'utf8')
+    done=[]
+    try:
+        for c,ov,b,a in fresh:
+            if b==a: continue
+            result=await c.edit(overwrites=ov,reason='상단 안내 작성 권한 제한')
+            if bits398(result.overwrites)!=a: raise ValueError(c.name+' 변경 결과 불일치')
+            done.append(c.name)
+            record('상단 안내 작성 제한',c.id,b,a)
+        if any(b!=a for _,_,b,a in await plan398(g)): raise ValueError('재조회 결과 불일치')
+    except (ValueError,discord.HTTPException,OSError) as e:
+        raise ValueError('적용 확인된 채널 '+(', '.join(done) or '없음')+' • 전체 재점검 필요\n'+str(e)) from e
+    return '공지사항·상단규칙 쓰기 권한 설정 및 재조회 완료'
+
+async def audit398(g):
+    cs=await g.fetch_channels()
+    cats={c.id:c.name for c in cs if isinstance(c,discord.CategoryChannel)}
+    roles=[r for r in g.roles if not r.managed and r!=g.default_role]
+    admins=[r.name for r in roles if r.permissions.administrator]
+    lines=['채널별 권한 점검 • 변경 없음 • 보기/작성/스레드 답글 순서 (O 허용, - 차단)',
+           '역할별 단독 기준 • 소유자 및 관리자 예외 • 관리자 역할 '+(', '.join(admins) or '없음'),
+           '멤버별 보기/작성/답글 가능 인원 (봇 제외) • '+('전체 목록 기준' if g.chunked else '일부만 조회됨 • 캐시 기준')]
+    for c in sorted(cs,key=lambda c:(c.category_id or 0,c.position)):
+        if isinstance(c,discord.CategoryChannel): continue
+        cat=cats.get(c.category_id,'미분류')
+        def status(t):
+            p=c.permissions_for(t)
+            return ''.join('O' if v else '-' for v in (p.view_channel,p.view_channel and p.send_messages,p.view_channel and p.send_messages_in_threads))
+        base=status(g.default_role)
+        groups={}
+        for r in roles:
+            s=status(r)
+            if s!=base or r.name in STAFF[:2]: groups.setdefault(s,[]).append(r.name)
+        lines.append(f'[{cat}] {c.name} • 기본 {base} • 봇 {status(g.me)}')
+        lines.extend('   '+k+' '+', '.join(v) for k,v in groups.items())
+        if any(not isinstance(t,discord.Role) and t.id!=g.me.id for t in c.overwrites):
+            lines.append('   개인별 권한 예외 있음')
+        private=norm398(cat) in ('management운영진전용','personal개인공간')
+        if private and base[0]=='O': lines.append('   ⚠ 비공개 구역 기본 보기 허용')
+        actual=[status(m) for m in g.members if not m.bot]
+        lines.append('   조회된 멤버 '+str(len(actual))+'명 중 '+' / '.join(str(sum(s[i]=='O' for s in actual)) for i in range(3))+'명')
+        if norm398(c.name) in NOTICE398:
+            extra=[]
+            for m in g.members:
+                if m==g.me or m.guild_permissions.administrator or m.id==g.owner_id: continue
+                staff=any(r.name in STAFF[:2] for r in m.roles)
+                s=status(m)
+                if (staff and s[1]!='O') or (not staff and 'O' in s[1:]): extra.append(m.display_name)
+            if extra: lines.append('   ⚠ 작성 권한 예외 확인 '+', '.join(extra))
+    return '\n'.join(lines)
