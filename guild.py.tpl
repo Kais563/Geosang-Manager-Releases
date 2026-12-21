@@ -1420,37 +1420,62 @@ async def restrict398(g,confirm):
 
 async def audit398(g):
     cs=await g.fetch_channels()
-    cats={c.id:c.name for c in cs if isinstance(c,discord.CategoryChannel)}
+    cats={c.id:c for c in cs if isinstance(c,discord.CategoryChannel)}
+    people=[m for m in g.members if not m.bot]
     roles=[r for r in g.roles if not r.managed and r!=g.default_role]
-    admins=[r.name for r in roles if r.permissions.administrator]
-    lines=['채널별 권한 점검 • 변경 없음 • 보기/작성/스레드 답글 순서 (O 허용, - 차단)',
-           '역할별 단독 기준 • 소유자 및 관리자 예외 • 관리자 역할 '+(', '.join(admins) or '없음'),
-           '멤버별 보기/작성/답글 가능 인원 (봇 제외) • '+('전체 목록 기준' if g.chunked else '일부만 조회됨 • 캐시 기준')]
-    for c in sorted(cs,key=lambda c:(c.category_id or 0,c.position)):
+    rows=[]
+    for c in sorted(cs,key=lambda c:(getattr(cats.get(c.category_id),'position',-1),c.position)):
         if isinstance(c,discord.CategoryChannel): continue
-        cat=cats.get(c.category_id,'미분류')
+        cat=getattr(cats.get(c.category_id),'name','미분류')
+        voice=isinstance(c,(discord.VoiceChannel,discord.StageChannel))
+        labels=('채널 보기','접속','발언') if voice else ('채널 보기','기존 글 읽기','글쓰기','스레드 답글')
         def status(t):
             p=c.permissions_for(t)
-            return ''.join('O' if v else '-' for v in (p.view_channel,p.view_channel and p.send_messages,p.view_channel and p.send_messages_in_threads))
+            v=p.view_channel
+            if voice: return v,v and p.connect,v and p.connect and p.speak
+            pair=(v and p.send_messages,v and p.send_messages_in_threads)
+            return (v,v and p.read_message_history,*pair)
+        def explain(flags):
+            return '   ·   '.join(k+(' 가능' if b else ' 차단') for k,b in zip(labels,flags))
         base=status(g.default_role)
+        actual=[(m,status(m)) for m in people]
+        counts=[sum(s[i] for _,s in actual) for i in range(len(labels))]
+        def count(n):
+            if not people: return '조회 불가'
+            return f'전원 {n}명' if n==len(people) else f'{n}명'
+        notes=[]
+        notice=not voice and norm398(c.name) in NOTICE398 and norm398(cat) in ('information상단안내','상단안내','information')
+        if notice:
+            if any(base[-2:]): notes.append('기본 권한으로 글 또는 답글 작성 가능')
+            for r in roles:
+                if r.permissions.administrator: continue
+                if r.name not in STAFF[:2] and any(status(r)[-2:]): notes.append(r.name+' 역할로 작성 가능')
+            for name in STAFF[:2]:
+                matches=[r for r in roles if r.name==name]
+                if len(matches)!=1 or not status(matches[0])[-2]: notes.append(name+' 역할 또는 글쓰기 권한 확인 필요')
+            for m,s in actual:
+                if m.id==g.owner_id or m.guild_permissions.administrator: continue
+                staff=any(r.name in STAFF[:2] for r in m.roles)
+                if not staff and any(s[-2:]): notes.append(m.display_name+' 님은 직책 없이 작성 가능')
+                if staff and not s[-2]: notes.append(m.display_name+' 님은 직책이 있지만 작성 불가')
+            if people and counts[1]<len(people): notes.append('기존 글을 읽지 못하는 멤버가 있습니다.')
+        if norm398(cat) in ('management운영진전용','personal개인공간') and base[0]:
+            notes.append('비공개 구역이 기본 권한으로 보입니다.')
+        lines=['확인 필요 • '+n for n in notes]
+        if notice: lines.append('작성 대상은 대방·운영진입니다. 서버 소유자와 관리자는 예외입니다.')
+        if isinstance(c,discord.StageChannel): lines.append('무대 발언은 실제 발표자 지정 상태에 따라 달라집니다.')
+        lines+=['','멤버별 실제 권한  ·  봇 제외']
+        for i,k in enumerate(labels):
+            names=[m.display_name for m,s in actual if s[i]]
+            lines.append(k+' 가능   '+count(len(names))+('  —  '+', '.join(names) if names and len(names)<len(people) else ''))
+        lines+=['','역할별 권한  ·  각 역할을 단독으로 가졌을 때','기본 권한    '+explain(base)]
         groups={}
         for r in roles:
-            s=status(r)
-            if s!=base or r.name in STAFF[:2]: groups.setdefault(s,[]).append(r.name)
-        lines.append(f'[{cat}] {c.name} • 기본 {base} • 봇 {status(g.me)}')
-        lines.extend('   '+k+' '+', '.join(v) for k,v in groups.items())
+            groups.setdefault(status(r),[]).append(r.name+(' (관리자)' if r.permissions.administrator else ''))
+        for flags,names in groups.items(): lines.append(', '.join(names)+'\n    '+explain(flags))
+        lines+=['','상단 관리 봇    '+explain(status(g.me))]
         if any(not isinstance(t,discord.Role) and t.id!=g.me.id for t in c.overwrites):
-            lines.append('   개인별 권한 예외 있음')
-        private=norm398(cat) in ('management운영진전용','personal개인공간')
-        if private and base[0]=='O': lines.append('   ⚠ 비공개 구역 기본 보기 허용')
-        actual=[status(m) for m in g.members if not m.bot]
-        lines.append('   조회된 멤버 '+str(len(actual))+'명 중 '+' / '.join(str(sum(s[i]=='O' for s in actual)) for i in range(3))+'명')
-        if norm398(c.name) in NOTICE398:
-            extra=[]
-            for m in g.members:
-                if m==g.me or m.guild_permissions.administrator or m.id==g.owner_id: continue
-                staff=any(r.name in STAFF[:2] for r in m.roles)
-                s=status(m)
-                if (staff and s[1]!='O') or (not staff and 'O' in s[1:]): extra.append(m.display_name)
-            if extra: lines.append('   ⚠ 작성 권한 예외 확인 '+', '.join(extra))
-    return '\n'.join(lines)
+            lines.append('개인별로 별도 권한이 설정된 채널입니다.')
+        verdict='확인 필요' if notes else ('직책 제한' if notice else ('기본 허용' if base[-2] else '기본 차단'))
+        rows.append((voice,cat,c.name,[count(n) for n in counts],verdict,'\n'.join(lines)))
+    return len(people),g.chunked,rows

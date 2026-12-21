@@ -1258,7 +1258,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
@@ -1286,13 +1286,55 @@ def main():
                 log(x)
                 messagebox.showinfo('상단 안내 권한',x,parent=root)
             elif kind=='audit398':
-                w=tk.Toplevel(root)
+                total,complete,rows=x
+                w=tk.Toplevel(root,bg=bg)
                 w.title('전체 채널 권한 점검')
-                from tkinter.scrolledtext import ScrolledText
-                report=ScrolledText(w,width=90,height=30,wrap='word')
-                report.pack(fill='both',expand=True)
-                report.insert('end',x)
-                report.configure(state='disabled')
+                w.geometry(f'{min(1080,w.winfo_screenwidth()-50)}x{min(760,w.winfo_screenheight()-100)}')
+                w.minsize(650,480)
+                ttk.Label(w,text=f'조회된 멤버 {total}명  ·  봇 제외  ·  '+('전체 목록' if complete else '일부 멤버만 조회됨')+'  ·  읽기 전용',foreground=accent if complete else '#ffbe72').pack(anchor='w',padx=16,pady=10)
+                ttk.Label(w,text='채널을 선택하면 아래에서 가능한 멤버와 역할별 권한을 확인할 수 있습니다.').pack(anchor='w',padx=16)
+                book=ttk.Notebook(w)
+                book.pack(fill='both',expand=True,padx=12,pady=10)
+                def audit_page(voice,title,headers):
+                    items=[r for r in rows if r[0]==voice]
+                    box=ttk.Frame(book)
+                    book.add(box,text=f'{title}  {len(items)}개')
+                    detail=ScrolledText(box,height=10,wrap='word',bg=surface,fg=fg,font=('Malgun Gothic',10),padx=12,pady=8,relief='flat')
+                    detail.pack(side='bottom',fill='both',expand=True,pady=(8,0))
+                    area=ttk.Frame(box)
+                    area.pack(fill='both',expand=True)
+                    cols=['카테고리','채널',*headers,'접속 기준' if voice else '작성 기준']
+                    grid=ttk.Treeview(area,show='headings',columns=cols,height=9,selectmode='browse')
+                    for i,h in enumerate(cols):
+                        grid.heading(h,text=h)
+                        grid.column(h,width=190 if i<2 else 108,minwidth=130 if i<2 else 94,anchor='w' if i<2 else 'center')
+                    for axis,side,fill in [('x','bottom','x'),('y','right','y')]:
+                        bar=ttk.Scrollbar(area,orient='horizontal' if axis=='x' else 'vertical',command=getattr(grid,axis+'view'))
+                        bar.pack(side=side,fill=fill)
+                        grid.configure(**{axis+'scrollcommand':bar.set})
+                    grid.pack(fill='both',expand=True)
+                    grid.tag_configure('확인 필요',foreground='#ffbe72')
+                    grid.tag_configure('직책 제한',foreground=accent)
+                    for idx,(_,cat,name,counts,verdict,info) in enumerate(items):
+                        grid.insert('','end',iid=str(idx),values=(cat,name,*counts,verdict),tags=(verdict,))
+                    def show_detail(event):
+                        if not grid.selection(): return
+                        _,cat,name,_,_,info=items[int(grid.selection()[0])]
+                        detail.configure(state='normal')
+                        detail.delete('1.0','end')
+                        detail.insert('end',cat+'  /  '+name+'\n'+info)
+                        detail.yview_moveto(0)
+                        detail.configure(state='disabled')
+                    grid.bind('<<TreeviewSelect>>',show_detail)
+                    if items:
+                        first=next((str(i) for i,r in enumerate(items) if r[4]=='확인 필요'),'0')
+                        grid.selection_set(first)
+                        grid.see(first)
+                    else:
+                        detail.insert('end','조회된 채널이 없습니다.')
+                        detail.configure(state='disabled')
+                audit_page(False,'글 채널',['채널 보기','기존 글 읽기','글쓰기','답글'])
+                audit_page(True,'음성 채널',['채널 보기','접속','발언'])
                 log('채널별 권한 점검 완료')
             elif kind=='pollResult':
                 log(x)
