@@ -278,19 +278,26 @@ def private_plan(g):
             o.view_channel=True
             o.send_messages=True
             o.read_message_history=True
+        if isinstance(c,discord.TextChannel) and norm398(c.name)=='서버로그':
+            for t,o in list(ov.items()):
+                for flag in WRITE398:
+                    if t==g.default_role: setattr(o,flag,False)
+                    elif t==g.me: setattr(o,flag,flag=='send_messages')
+                    elif getattr(o,flag) is True: setattr(o,flag,None)
+                if o.is_empty(): del ov[t]
         if key()!=before: ops.append((c,ov,before,key()))
     return ops
 async def private(g,confirm):
     ops=private_plan(g)
     if not ops: raise ValueError('이미 적용되어 있습니다.')
-    msg='운영진 전용 카테고리 및 하위 채널\n'+', '.join(c.name for c,_,_,_ in ops)+'\n@everyone 보기 거부\n대방·운영진·현재 봇 보기, 쓰기, 기록 읽기 허용\n서버 소유자·관리자는 항상 접근 가능합니다.'
+    msg='운영진 전용 카테고리 및 하위 채널\n'+', '.join(c.name for c,_,_,_ in ops)+'\n@everyone 보기 거부\n대방·운영진·현재 봇 보기, 쓰기, 기록 읽기 허용 (서버로그는 현재 봇만 작성)\n서버 소유자·관리자는 항상 접근 가능합니다.'
     if not await confirm(msg): return
     fresh=private_plan(g)
     snapshot=lambda rows:[(c.id,b,a) for c,_,b,a in rows]
     if snapshot(ops)!=snapshot(fresh): raise ValueError('권한 구성이 변경되었습니다.')
     Path('permissions-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json').write_text(json.dumps(snapshot(fresh)),'utf8')
     for c,ov,b,a in fresh:
-        if c!=fresh[0][0] and c.permissions_synced and isinstance(fresh[0][0],discord.CategoryChannel): continue
+        if norm398(c.name)!="서버로그" and c!=fresh[0][0] and c.permissions_synced and isinstance(fresh[0][0],discord.CategoryChannel): continue
         await c.edit(overwrites=ov,reason='운영진 전용 접근 설정')
         record('운영진 채널 설정',c.id,b,a)
 
@@ -1365,14 +1372,15 @@ WRITE398=('send_messages','send_messages_in_threads','create_public_threads','cr
 def norm398(s): return re.sub('[^가-힣A-Za-z0-9]','',s).lower()
 def bits398(ov):
     return sorted((t.id,*[p.value for p in o.pair()]) for t,o in ov.items())
-async def plan398(g):
+async def plan398(g,logs=False):
     if not g.me: raise ValueError('봇 멤버 정보를 확인할 수 없습니다.')
-    trusted=[known(g,n) for n in STAFF[:2]]
+    trusted=[] if logs else [known(g,n) for n in STAFF[:2]]
     channels=await g.fetch_channels()
-    cats=[c.id for c in channels if isinstance(c,discord.CategoryChannel) and norm398(c.name) in ('information상단안내','상단안내','information')]
-    if len(cats)!=1: raise ValueError('상단 안내 카테고리가 없거나 중복됩니다.')
+    categories=('management운영진전용','운영진전용','management') if logs else ('information상단안내','상단안내','information')
+    cats=[c.id for c in channels if isinstance(c,discord.CategoryChannel) and norm398(c.name) in categories]
+    if len(cats)!=1: raise ValueError(('운영진 전용' if logs else '상단 안내')+' 카테고리가 없거나 중복됩니다.')
     rows=[]
-    for name in NOTICE398:
+    for name in (('서버로그',) if logs else NOTICE398):
         found=[c for c in channels if isinstance(c,discord.TextChannel) and c.category_id==cats[0] and norm398(c.name)==name]
         if len(found)!=1 or read().get('channel:'+name,found[0].id)!=found[0].id:
             raise ValueError(name+' 채널 이름·중복·저장 ID를 확인하세요.')
@@ -1389,6 +1397,7 @@ async def plan398(g):
                 elif t==g.me: setattr(o,flag,flag=='send_messages')
                 elif getattr(o,flag) is True: setattr(o,flag,None)
             if o.is_empty(): del ov[t]
+        if logs: ov[g.me].view_channel=True
         after=bits398(ov)
         p=c.permissions_for(g.me)
         if before!=after and not (p.view_channel and p.manage_roles and p.manage_channels):
@@ -1396,27 +1405,29 @@ async def plan398(g):
         rows.append((c,ov,before,after))
     return rows
 
-async def restrict398(g,confirm):
-    rows=await plan398(g)
+async def restrict398(g,confirm,logs=False):
+    label='서버로그' if logs else '공지사항·상단규칙'
+    rule='현재 봇만 게시 허용, 다른 멤버의 글·스레드 작성 차단' if logs else '대방·운영진만 글과 스레드 작성 허용, 현재 봇은 게시 허용'
+    rows=await plan398(g,logs)
     signature=lambda rs:[(c.id,c.category_id,b,a) for c,_,b,a in rs]
     changed=[c.name for c,_,b,a in rows if b!=a]
-    if not changed: return '두 채널 모두 이미 쓰기 제한이 설정되어 있습니다.'
-    if not await confirm('상단 안내 • '+', '.join(changed)+'\n대방·운영진만 글과 스레드 작성 허용, 현재 봇은 게시 허용\n다른 역할·개인의 별도 쓰기 허용 해제, 개인별 거부 유지\n보기·기록 권한 유지, 카테고리 권한 동기화가 풀릴 수 있습니다.\n서버 소유자·관리자는 제한되지 않습니다.'): return
-    fresh=await plan398(g)
+    if not changed: return label+' 이미 쓰기 제한이 설정되어 있습니다.'
+    if not await confirm('작성 제한 • '+', '.join(changed)+'\n'+rule+'\n다른 역할·개인의 별도 쓰기 허용 해제, 개인별 거부 유지\n보기·기록 권한 유지, 카테고리 권한 동기화가 풀릴 수 있습니다.\n서버 소유자·관리자는 제한되지 않습니다.'): return
+    fresh=await plan398(g,logs)
     if signature(rows)!=signature(fresh): raise ValueError('권한 변경 감지 • 다시 점검하세요.')
     Path('permissions-'+datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')+'.json').write_text(json.dumps(signature(fresh)),'utf8')
     done=[]
     try:
         for c,ov,b,a in fresh:
             if b==a: continue
-            result=await c.edit(overwrites=ov,reason='상단 안내 작성 권한 제한')
+            result=await c.edit(overwrites=ov,reason=label+' 작성 권한 제한')
             if bits398(result.overwrites)!=a: raise ValueError(c.name+' 변경 결과 불일치')
             done.append(c.name)
-            record('상단 안내 작성 제한',c.id,b,a)
-        if any(b!=a for _,_,b,a in await plan398(g)): raise ValueError('재조회 결과 불일치')
+            record(label+' 작성 제한',c.id,b,a)
+        if any(b!=a for _,_,b,a in await plan398(g,logs)): raise ValueError('재조회 결과 불일치')
     except (ValueError,discord.HTTPException,OSError) as e:
         raise ValueError('적용 확인된 채널 '+(', '.join(done) or '없음')+' • 전체 재점검 필요\n'+str(e)) from e
-    return '공지사항·상단규칙 쓰기 권한 설정 및 재조회 완료'
+    return label+' 쓰기 권한 설정 및 재조회 완료'
 
 async def audit398(g):
     cs=await g.fetch_channels()
@@ -1461,7 +1472,15 @@ async def audit398(g):
             if people and counts[1]<len(people): notes.append('기존 글을 읽지 못하는 멤버가 있습니다.')
         if norm398(cat) in ('management운영진전용','personal개인공간') and base[0]:
             notes.append('비공개 구역이 기본 권한으로 보입니다.')
+        logroom=norm398(c.name)=='서버로그' and isinstance(c,discord.TextChannel)
+        if logroom:
+            if not status(g.me)[-2]: notes.append('상단 관리 봇 게시 불가')
+            if any(base[-2:]) or any(t!=g.me and any(getattr(o,f) is True for f in WRITE398) for t,o in c.overwrites.items()):
+                notes.append('현재 봇 이외의 작성 허용 설정 확인 필요')
         lines=['확인 필요 • '+n for n in notes]
+        if logroom:
+            lines.append('서버 소유자·관리자는 제한 예외입니다. 기존 웹훅은 별도입니다.')
+            lines.append('봇 감사 로그 보기 '+('가능' if g.me.guild_permissions.view_audit_log else '차단'))
         if notice: lines.append('작성 대상은 대방·운영진입니다. 서버 소유자와 관리자는 예외입니다.')
         if isinstance(c,discord.StageChannel): lines.append('무대 발언은 실제 발표자 지정 상태에 따라 달라집니다.')
         lines+=['','멤버별 실제 권한  ·  봇 제외']
@@ -1476,6 +1495,46 @@ async def audit398(g):
         lines+=['','상단 관리 봇    '+explain(status(g.me))]
         if any(not isinstance(t,discord.Role) and t.id!=g.me.id for t in c.overwrites):
             lines.append('개인별로 별도 권한이 설정된 채널입니다.')
-        verdict='확인 필요' if notes else ('직책 제한' if notice else ('기본 허용' if base[-2] else '기본 차단'))
+        verdict='봇 전용·공개' if logroom and notes==['비공개 구역이 기본 권한으로 보입니다.'] else '확인 필요' if notes else '봇 전용' if logroom else ('직책 제한' if notice else ('기본 허용' if base[-2] else '기본 차단'))
         rows.append((voice,cat,c.name,[count(n) for n in counts],verdict,'\n'.join(lines)))
     return len(people),g.chunked,rows
+
+async def invite310(g):
+    channels=[c for c in await g.fetch_channels() if not isinstance(c,discord.CategoryChannel)]
+    def places(t):
+        result=[]
+        for c in channels:
+            p=c.permissions_for(t)
+            if p.view_channel and p.create_instant_invite: result.append(c.name)
+        return result
+    def summary(names):
+        return ('가능 • '+str(len(names))+'곳  '+', '.join(names)) if names else '가능한 채널 없음'
+    lines=['초대 코드 생성 권한 점검  ·  설정 변경 없음',
+           '채널 보기와 초대 만들기 권한을 함께 확인합니다. 실제 초대 링크는 생성하지 않습니다.',
+           '멤버 목록 전체 조회' if g.chunked else '일부 멤버만 조회됨 • 서버 멤버 인텐트 확인 필요',
+           '', '지정 직책  ·  해당 역할만 가졌을 때']
+    trusted=set()
+    for name in STAFF[:4]:
+        found=[r for r in g.roles if not r.managed and norm398(r.name)==norm398(name)]
+        if len(found)!=1:
+            lines.append(name+'   역할 없음 또는 중복 • 확인 필요')
+            continue
+        r=found[0]
+        trusted.add(r.id)
+        lines.append(r.name+'   '+summary(places(r)))
+    lines+=['','기본 권한 및 그 외 초대 가능 역할']
+    for r in g.roles:
+        if r.id in trusted: continue
+        names=places(r)
+        if names or r==g.default_role: lines.append(r.name+'   '+summary(names))
+    sections=[[],[],[],[]]
+    for m in g.members:
+        if m.bot: continue
+        names=places(m)
+        staff=any(r.id in trusted for r in m.roles)
+        admin=m.id==g.owner_id or m.guild_permissions.administrator
+        idx=3 if admin else 0 if staff and names else 1 if staff else 2 if names else None
+        if idx is not None: sections[idx].append(m.display_name+'   '+summary(names))
+    for title,items in zip(['지정 직책 중 초대 가능','지정 직책이지만 초대 불가','지정 직책 없이 초대 가능','서버 소유자·관리자 예외'],sections):
+        lines+=['',title+'  '+str(len(items))+'명',*items]
+    return '\n'.join(lines)
