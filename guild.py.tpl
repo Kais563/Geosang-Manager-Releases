@@ -941,7 +941,7 @@ BOARD_TEXT="""# 🗳️ __LOCAL_4__ 상단 건의 및 투표
 📊 **진행 중**  투표 링크를 눌러 Discord에서 참여하세요.
 📋 **종료된 투표**  결과와 원문을 확인하세요.
 
-📋 **통합 설문**  여러 문항을 한 번에 제출하고 마감 전 수정할 수 있습니다.
+📋 **통합 설문**  대방·운영진·도방·대행수가 생성합니다. 상단원은 마감 전까지 응답을 수정할 수 있습니다.
 일반 투표는 기명이며 통합 설문은 집계만 공개합니다."""
 NO_PING=discord.AllowedMentions.none()
 
@@ -1036,6 +1036,18 @@ class BoardForm(discord.ui.Modal):
     async def on_error(self,i,error):
         await board_error(i,error)
 
+SURVEY_ROLES=(STAFF[0],STAFF[1],OFFICERS[0],OFFICERS[1])
+
+def survey_access(i):
+    board_access(i)
+    d=read()
+    for r in i.user.roles:
+        if r.name not in SURVEY_ROLES or r.managed: continue
+        if d.get(r.name,r.id)!=r.id: continue
+        if [x.id for x in i.guild.roles if x.name==r.name]==[r.id]:
+            return
+    raise ValueError('통합 설문은 대방·운영진·도방·대행수만 만들 수 있습니다.')
+
 class PollBoard(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
@@ -1062,8 +1074,8 @@ class PollBoard(discord.ui.View):
 
     @discord.ui.button(label='통합 설문 생성',emoji='📋',custom_id='board396:new',row=2,style=discord.ButtonStyle.primary)
     async def survey(self,i,button):
-        board_access(i,True)
-        await i.response.send_modal(SurveyForm(self))
+        survey_access(i)
+        await i.response.send_message('통합 설문 양식을 선택하세요. 이전 작성 내용은 자동으로 불러오지 않습니다.',ephemeral=True,view=SurveyChoice397(self,i.user.id))
 
     async def listing(self,i,ended):
         await i.response.defer(ephemeral=True,thinking=True)
@@ -1263,7 +1275,7 @@ class Confirm396(SurveyBase):
         if i.user.id!=self.uid: raise ValueError('작성자만 게시할 수 있습니다.')
         await i.response.defer()
         async with self.board.lock:
-            board_access(i,True)
+            survey_access(i)
             s=self.s
             if self.sent or any(x['title']==s['title'] and not expired(x) for x in surveys().values()):
                 raise ValueError('이미 게시했거나 같은 제목의 설문이 진행 중입니다.')
@@ -1282,17 +1294,36 @@ class Confirm396(SurveyBase):
         self.stop()
         await i.response.edit_message(content='게시하지 않았습니다.',view=None)
 
+class SurveyChoice397(SurveyBase):
+    def __init__(self,board,uid):
+        super().__init__(timeout=300)
+        self.board,self.uid=board,uid
+
+    async def open_form(self,i,example):
+        if self.uid!=i.user.id: raise ValueError('본인의 작성 메뉴를 이용하세요.')
+        survey_access(i)
+        await i.response.send_modal(SurveyForm(self.board,example))
+
+    @discord.ui.button(label='빈 설문 만들기',style=discord.ButtonStyle.primary)
+    async def blank(self,i,button):
+        await self.open_form(i,False)
+
+    @discord.ui.button(label='신규 상단원 지원 예시')
+    async def example(self,i,button):
+        await self.open_form(i,True)
+
 class SurveyForm(discord.ui.Modal,title='통합 설문 만들기'):
-    title_box=discord.ui.TextInput(label='제목',default=SURVEY_TITLE,max_length=70)
-    intro=discord.ui.TextInput(label='안내문',default=SURVEY_INTRO,style=discord.TextStyle.paragraph,required=False,max_length=400)
-    items=discord.ui.TextInput(label='한 줄에 한 문항 · 질문 | 보기1 | 보기2',default=SURVEY_FORM,style=discord.TextStyle.paragraph,max_length=900)
-    hours=discord.ui.TextInput(label='시간 · 1, 4, 8, 24, 48, 72, 168',default='48',max_length=3)
-    def __init__(self,board):
+    def __init__(self,board,example=False):
         super().__init__(timeout=900)
         self.board=board
+        self.title_box=discord.ui.TextInput(label='제목',default=SURVEY_TITLE if example else None,max_length=70)
+        self.intro=discord.ui.TextInput(label='안내문',default=SURVEY_INTRO if example else None,style=discord.TextStyle.paragraph,required=False,max_length=400)
+        self.items=discord.ui.TextInput(label='2~3줄 · 질문 | 보기1 | 보기2',placeholder='진행 요일 | 토요일 | 일요일\n시작 시간 | 오후 7시 | 오후 9시',default=SURVEY_FORM if example else None,style=discord.TextStyle.paragraph,max_length=900)
+        self.hours=discord.ui.TextInput(label='시간 · 1, 4, 8, 24, 48, 72, 168',default='48',max_length=3)
+        for item in (self.title_box,self.intro,self.items,self.hours): self.add_item(item)
     async def on_error(self,i,error): await board_error(i,error)
     async def on_submit(self,i):
-        board_access(i,True)
+        survey_access(i)
         s=parse_survey(self.title_box.value,self.intro.value,self.items.value,self.hours.value.strip())
         preview=survey_text(s)+f"\n기간 {s['hours']}시간\n"+'\n'.join(f"{j}. "+' / '.join(plain396(o) for o in q[1:]) for j,q in enumerate(s['questions'],1))
         if size36(preview)>1950 or size36(survey_results(s))+300>1950: raise ValueError('안내문이나 선택지를 줄여 주세요.')
