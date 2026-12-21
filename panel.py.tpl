@@ -816,12 +816,12 @@ def main():
         win.grab_set()
         bar=ttk.Frame(win)
         bar.pack(fill='x',padx=14,pady=12)
-        durations={'1시간':1,'4시간':4,'8시간':8,'1일':24,'3일':72,'7일':168}
+        durations={'1시간':1,'4시간':4,'8시간':8,'1일':24,'48시간':48,'3일':72,'7일':168}
         target=ttk.Combobox(bar,values=['공지사항','건의및투표'],state='readonly',width=14)
         target.current(0)
         target.pack(side='left')
         period=ttk.Combobox(bar,values=list(durations),state='readonly',width=8)
-        period.current(5)
+        period.set('7일')
         period.pack(side='left',padx=10)
         multi=tk.BooleanVar(master=win,value=False)
         ttk.Checkbutton(bar,text='복수 선택 허용',variable=multi).pack(side='left')
@@ -1238,7 +1238,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)

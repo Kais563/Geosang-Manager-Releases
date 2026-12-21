@@ -910,7 +910,7 @@ async def send_poll393(g,key,body,question,answers,hours,multi,confirm):
         raise ValueError('보기는 2~10개, 각 1~55자로 작성하세요.')
     if len(set(a.casefold() for a in answers))!=len(answers):
         raise ValueError('중복된 보기를 수정하세요.')
-    if hours not in (1,4,8,24,72,168): raise ValueError('기간을 확인하세요.')
+    if hours not in (1,4,8,24,48,72,168): raise ValueError('기간을 확인하세요.')
     c=poll_target393(g,key)
     name=c.name
     async def check():
@@ -996,7 +996,7 @@ class BoardForm(discord.ui.Modal):
         self.body=add('안내문 (선택)' if poll else '건의 내용 · 제출 즉시 공개',1100,paragraph=True,required=not poll)
         if poll:
             self.answers=add('보기 2~10개 · 한 줄에 하나씩, 각 55자 이내',600,paragraph=True)
-            self.hours=add('기간 (시간) · 1, 4, 8, 24, 72, 168 중 선택',3,'168')
+            self.hours=add('기간 (시간) · 1, 4, 8, 24, 48, 72, 168 중 선택',3,'168')
             self.multi=add('선택 방식 · 단일 또는 복수',2,'단일')
 
     async def on_submit(self,i):
