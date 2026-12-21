@@ -184,7 +184,7 @@ def worker(token,commands):
         async def action(mode):
             g=client.get_guild(guild.ID)
             if not client.is_ready() or not g: raise ValueError('__LOCAL_4__ 서버 연결을 확인하세요.')
-            if isinstance(mode,tuple) and mode[0] in ('post36','personal'):
+            if isinstance(mode,tuple) and mode[0] in ('post36','personal','poll393'):
                 async def postconfirm(prompt):
                     response=queue.Queue()
                     events.put(('confirm36',(prompt,response)))
@@ -193,6 +193,14 @@ def worker(token,commands):
                         await asyncio.sleep(.1)
                     return response.get() and not stop.is_set()
                 try:
+                    if mode[0]=='poll393':
+                        try:
+                            msg=await guild.send_poll393(g,*mode[1:],postconfirm)
+                            if msg: events.put(('pollResult',msg))
+                        except Exception as exc:
+                            msg=str(exc) if isinstance(exc,ValueError) else f'게시 여부를 Discord에서 확인하세요. {type(exc).__name__} {getattr(exc,"code","")}'
+                            events.put(('pollResult',msg))
+                        return
                     if mode[0]=='personal':
                         if not members: raise ValueError('Server Members Intent를 켜고 다시 연결하세요.')
                         try:
@@ -790,6 +798,55 @@ def main():
     opbutton(lower35,'새로고침',sync35)
     ttk.Button(lower35,text='초기화',command=lambda:update35('reset')).pack(side='right')
     posts=tab('게시글 관리')
+    def compose393():
+        win=tk.Toplevel(root)
+        win.title('새 투표 만들기')
+        win.configure(bg=bg)
+        win.geometry('650x620')
+        win.transient(root)
+        win.grab_set()
+        bar=ttk.Frame(win)
+        bar.pack(fill='x',padx=14,pady=12)
+        durations={'1시간':1,'4시간':4,'8시간':8,'1일':24,'3일':72,'7일':168}
+        target=ttk.Combobox(bar,values=['공지사항','건의및투표'],state='readonly',width=14)
+        target.current(0)
+        target.pack(side='left')
+        period=ttk.Combobox(bar,values=list(durations),state='readonly',width=8)
+        period.current(5)
+        period.pack(side='left',padx=10)
+        multi=tk.BooleanVar(master=win,value=False)
+        ttk.Checkbutton(bar,text='복수 선택 허용',variable=multi).pack(side='left')
+        bottom=ttk.Frame(win)
+        bottom.pack(side='bottom',fill='x',padx=14,pady=12)
+        def field(label,value,height):
+            ttk.Label(win,text=label).pack(anchor='w',padx=14,pady=3)
+            box=ScrolledText(win,height=height,wrap='word',bg=surface,fg=fg,insertbackground=fg,padx=8,pady=5,font=('Malgun Gothic',10))
+            box.pack(fill='both',expand=True,padx=14)
+            box.insert('1.0',value)
+            return box
+        body=field('안내문 · 선택 사항',"""📢 **신규 상단원 성장 지원 시기 투표**
+
+1차 지원은 250레벨 음양사 또는 염력사 중 1기, 2차 지원은 전설장수 제작용 영혼이 봉인된 호리병 4개로 제안합니다.
+기간은 모두 가입일 기준이며 2차 지원은 제작 준비 상황을 확인한 후 지급하는 안입니다. 다클라를 포함해 실제 이용자 한 명당 단계별 한 번씩 지원합니다.
+
+적절한 지급 시기에 투표해 주세요. 추가 의견은 건의및투표 채널에 남겨 주세요.""",8)
+        q=field('질문 · 300자 이내','신규 상단원의 1차·2차 성장 지원품은 언제 지급하는 것이 좋을까요?',2)
+        a=field('보기 · 한 줄에 하나씩 2~10개 · 각 55자 이내',"""1차 가입 즉시 / 2차 7일 후
+1차 7일 후 / 2차 14일 후
+1차 7일 후 / 2차 30일 후
+1차 14일 후 / 2차 30일 후
+가입 기간보다 육성 진행도에 따라 지급""",7)
+        def submit():
+            if active or changing or syncbusy: return messagebox.showinfo('잠시 후 재시도','진행 중인 작업이 있습니다.',parent=win)
+            args=('poll393',target.get(),body.get('1.0','end').strip(),q.get('1.0','end').strip(),tuple(v.strip() for v in a.get('1.0','end').splitlines() if v.strip()),durations[period.get()],multi.get())
+            win.destroy()
+            request(args)
+        ttk.Label(bottom,text='기명 투표 · 기존 글 유지 · 전체 알림 차단').pack(side='left')
+        ttk.Button(bottom,text='게시 전 확인',command=submit).pack(side='right')
+    pollbar=ttk.Frame(posts)
+    pollbar.pack(fill='x',pady=3)
+    opbutton(pollbar,'투표 만들기',compose393)
+    ttk.Label(pollbar,text='Discord 투표  ·  신규 상단원 지원 시기 기본안 제공').pack(side='left')
     postbar=ttk.Frame(posts)
     postbar.pack(fill='x')
     postkey=ttk.Combobox(postbar,values=list(guild.TEMPLATES),state='readonly',width=16)
@@ -1171,7 +1228,7 @@ def main():
             p.write_bytes(b)
             applyfile(p,M.config().get('github',False))
     caption(updates,'업데이트 내역')
-    for item in ['3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         ttk.Label(updates,text=item,padding=5).pack(anchor='w')
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
@@ -1195,6 +1252,9 @@ def main():
                 if k==selected[0]: replace36(val)
                 else: log('채널이 변경되어 불러오기를 취소했습니다.')
             elif kind=='role_error39': messagebox.showwarning('서버 적용 확인',x,parent=root)
+            elif kind=='pollResult':
+                log(x)
+                messagebox.showinfo('Discord 투표',x,parent=root)
             elif kind=='diaryResult':
                 log(x)
                 messagebox.showinfo('공개 개인일지',x,parent=root)

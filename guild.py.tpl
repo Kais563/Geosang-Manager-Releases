@@ -889,3 +889,45 @@ async def create_diary(g,confirm):
     if channel.category_id!=cat.id or not (access.view_channel and access.read_message_history and access.send_messages):
         raise ValueError('채널이 생성됐습니다. Discord에서 위치와 공개 권한을 확인하세요.')
     return channel
+
+
+def poll_target393(g,key):
+    if g.id!=ID or key not in ('공지사항','건의및투표'):
+        raise ValueError('투표 대상 서버와 채널을 확인하세요.')
+    matches=[c for c in g.text_channels if re.sub('[^가-힣a-zA-Z0-9]','',c.name)==key]
+    if len(matches)!=1: raise ValueError(key+' 채널이 없거나 중복됩니다.')
+    c=matches[0]
+    p=c.permissions_for(g.me)
+    if not (p.view_channel and p.send_messages and p.read_message_history and getattr(p,'send_polls',False)):
+        raise ValueError('봇의 채널 보기, 메시지 보내기, 기록 읽기, 투표 만들기 권한을 확인하세요.')
+    return c
+
+async def send_poll393(g,key,body,question,answers,hours,multi,confirm):
+    if not hasattr(discord,'Poll'): raise ValueError('discord.py 2.4 이상이 필요합니다.')
+    if not question or size36(question)>300 or size36(body)>2000:
+        raise ValueError('질문은 1~300자, 안내문은 2,000자 이내로 작성하세요.')
+    if not 2<=len(answers)<=10 or any(not a or size36(a)>55 for a in answers):
+        raise ValueError('보기는 2~10개, 각 1~55자로 작성하세요.')
+    if len(set(a.casefold() for a in answers))!=len(answers):
+        raise ValueError('중복된 보기를 수정하세요.')
+    if hours not in (1,4,8,24,72,168): raise ValueError('기간을 확인하세요.')
+    c=poll_target393(g,key)
+    name=c.name
+    async def check():
+        async for m in c.history(limit=50):
+            p=m.poll
+            if m.author.id==g.me.id and p and p.question==question and not p.is_finalised() and (not p.expires_at or p.expires_at>discord.utils.utcnow()):
+                raise ValueError('최근 50개 글 중 같은 질문의 진행 중인 봇 투표가 있습니다.')
+    await check()
+    info=f'# 새 투표 • #{name}\n{hours}시간 · '+('복수 선택' if multi else '단일 선택')+' · 기명 투표\n\n'
+    if not await confirm(info+body+'\n\n'+question+'\n'+'\n'.join(f'{i}. {a}' for i,a in enumerate(answers,1))):
+        return
+    current=poll_target393(g,key)
+    if current.id!=c.id or current.name!=name: raise ValueError('대상 채널이 변경되었습니다.')
+    await check()
+    poll=discord.Poll(question=question,duration=datetime.timedelta(hours=hours),multiple=multi)
+    for answer in answers: poll.add_answer(text=answer)
+    msg=await current.send(content=body or None,poll=poll,allowed_mentions=discord.AllowedMentions.none())
+    try: record('투표 게시',msg.id,'',msg.jump_url)
+    except OSError: return '게시 완료 • 작업 기록 저장 실패\n'+msg.jump_url
+    return '투표 게시 완료\n'+msg.jump_url
