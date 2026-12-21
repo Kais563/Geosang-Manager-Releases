@@ -707,7 +707,7 @@ def atomic_write(p,b):
 def local_info():
     return json.loads(SYNC_LOCAL.read_text('utf8')) if SYNC_LOCAL.exists() else {}
 def sync_path(n):
-    return n in ('surveys.json','__LOCAL_4__.json','post-drafts.json','staff-history.jsonl','probation.enabled') or bool(re.fullmatch(r'(?:posts/|before-|display-|permissions-)\d{8}-\d{6}-\d{6}\.json',n))
+    return n in ('aid4.json','surveys.json','__LOCAL_4__.json','post-drafts.json','staff-history.jsonl','probation.enabled') or bool(re.fullmatch(r'(?:posts/|before-|display-|permissions-)\d{8}-\d{6}-\d{6}\.json',n))
 def check_files(files):
     if not isinstance(files,dict) or not files: raise SyncIssue('빈 데이터는 저장할 수 없습니다.')
     for name,s in files.items():
@@ -719,6 +719,7 @@ def check_files(files):
                 if not isinstance(json.loads(line),dict): raise SyncIssue('작업 기록 형식 오류')
             continue
         obj=json.loads(s)
+        if name=='aid4.json' and not (isinstance(obj,list) and all(isinstance(row,dict) and all(isinstance(row.get(k),str) for k in ('uid','stage','item','date')) for row in obj)): raise SyncIssue('지원 기록 형식 오류')
         if name=='__LOCAL_4__.json' and (not isinstance(obj,dict) or any(type(v)!=int or v<=0 for v in obj.values())): raise SyncIssue('__LOCAL_4__.json 형식 오류')
         if name=='post-drafts.json' and (not isinstance(obj,dict) or not all(isinstance(v,str) for v in obj.values())): raise SyncIssue('초안 형식 오류')
     if not json.loads(files.get('__LOCAL_4__.json','{}')): raise SyncIssue('기존 역할·채널 설정이 있는 PC에서 첫 저장을 진행하세요.')
@@ -1537,4 +1538,85 @@ async def invite310(g):
         if idx is not None: sections[idx].append(m.display_name+'   '+summary(names))
     for title,items in zip(['지정 직책 중 초대 가능','지정 직책이지만 초대 불가','지정 직책 없이 초대 가능','서버 소유자·관리자 예외'],sections):
         lines+=['',title+'  '+str(len(items))+'명',*items]
+    return '\n'.join(lines)
+
+LOG4=Path('serverlog4.local')
+AID4=Path('aid4.json')
+def aid4():
+    return json.loads(AID4.read_text('utf8')) if AID4.exists() else []
+def issue4(uid,stage,item):
+    rows=aid4()
+    if not uid.isdecimal() or stage not in ('1차','2차') or not 0<len(item.strip())<=120:
+        raise ValueError('대상과 지원품을 확인하세요.')
+    if any(r['uid']==uid and r['stage']==stage for r in rows):
+        raise ValueError('이미 지급한 단계입니다. 기존 기록을 확인하세요.')
+    rows.append(dict(uid=uid,stage=stage,item=item.strip(),date=datetime.datetime.now().isoformat(timespec='minutes')))
+    atomic_write(AID4,canonical(rows))
+def profiles4(g):
+    now=discord.utils.utcnow()
+    result={}
+    for member in g.members:
+        if member.bot: continue
+        days=(now-member.joined_at).days if member.joined_at else None
+        ranks=[r.name for r in titles(member)]
+        result[str(member.id)]=(member.display_name,member.joined_at.astimezone().strftime('%Y-%m-%d') if member.joined_at else '미확인',days,
+            days is not None and days>=14 and ranks==[TRAINEE],any(r in STAFF[:4] for r in ranks))
+    return result
+def logroom4(g):
+    rooms=[c for c in g.text_channels if norm398(c.name)=='서버로그' and c.category and norm398(c.category.name) in ('management운영진전용','운영진전용','management')]
+    if len(rooms)!=1: raise ValueError('운영진 전용 카테고리의 서버로그 채널 이름과 중복 여부를 확인하세요.')
+    c=rooms[0]
+    p=c.permissions_for(g.me)
+    if not (p.view_channel and p.send_messages): raise ValueError('서버로그에서 봇의 보기·쓰기 권한이 필요합니다.')
+    if c.permissions_for(g.default_role).view_channel: raise ValueError('서버로그가 전체 공개입니다. 운영진 전용 권한을 먼저 확인하세요.')
+    return c
+def diagnostics4(g):
+    notes=[]
+    try:
+        room=logroom4(g)
+        if room.permissions_for(g.default_role).send_messages or any(t!=g.me and any(getattr(o,f) is True for f in WRITE398) for t,o in room.overwrites.items()):
+            notes.append('서버로그 작성 예외 확인')
+        if LOG4.exists() and LOG4.read_text().strip()!=str(room.id): notes.append('서버로그 대상 변경 • 다시 설정 필요')
+    except ValueError as e: notes.append(str(e))
+    for c in g.text_channels:
+        if norm398(c.name) in NOTICE398 and c.permissions_for(g.default_role).send_messages: notes.append(c.name+' 기본 쓰기 허용')
+    if not g.me.guild_permissions.view_audit_log: notes.append('감사 로그 보기 미허용')
+    return notes
+def results4():
+    lines=[]
+    for s in reversed(list(surveys().values())):
+        if s.get('removed'): continue
+        lines+=['마감' if expired(s) else '진행 중',survey_results(s).replace('**',''),'']
+    return '\n'.join(lines) or '등록된 통합 설문이 없습니다.'
+def months4(joined,today=None):
+    import calendar
+    d=datetime.date.fromisoformat(joined)
+    year,month=divmod(d.year*12+d.month-1+3,12)
+    return (today or datetime.date.today())>=datetime.date(year,month+1,min(d.day,calendar.monthrange(year,month+1)[1]))
+async def native4(g):
+    lines=[]
+    for key in (BOARD_KEY,'공지사항'):
+        lines.append('■ '+key)
+        rooms=[c for c in g.text_channels if norm398(c.name)==key]
+        if len(rooms)!=1:
+            lines.append('채널 이름 또는 중복 확인')
+            continue
+        c=rooms[0]
+        perms=c.permissions_for(g.me)
+        if not perms.view_channel or not perms.read_message_history:
+            lines.append('채널 보기와 기록 읽기 권한 확인')
+            continue
+        start=len(lines)
+        try:
+            async for msg in c.history(limit=300):
+                p=msg.poll
+                if not p: continue
+                lines.append(('마감' if p.is_finalised() else '진행 또는 집계 중')+'  '+p.question)
+                total=sum(a.vote_count or 0 for a in p.answers)
+                for a in p.answers:
+                    n=a.vote_count or 0
+                    lines.append(f'{a.text} — {n}표 ({100*n/max(1,total):.1f}%)')
+                lines.append('')
+        except discord.HTTPException: lines.append('기록 조회 실패 • 다시 시도하세요.')
+        if len(lines)==start: lines.append('최근 300개 메시지에서 조회된 일반 투표가 없습니다.')
     return '\n'.join(lines)

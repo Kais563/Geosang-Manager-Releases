@@ -106,6 +106,8 @@ def worker(token,commands):
         def view35(g,force=False):
             events.put(('view35',(guild.display_roles(g),guild.display_members(g) if members else None,force)))
         def refresh(g):
+            events.put(('profile4',guild.profiles4(g) if members else None))
+            events.put(('health4',guild.diagnostics4(g)))
             view35(g)
             events.put(('members',guild.roster(g) if members else None))
         async def confirm(prompt):
@@ -136,7 +138,7 @@ def worker(token,commands):
                 return
             if op=='list':
                 if not members: raise ValueError('Server Members Intent 활성화 후 다시 연결하세요.')
-                events.put(('members',guild.roster(g)))
+                refresh(g)
                 return
             if op=='title':
                 if not members: raise ValueError('멤버 조회를 먼저 활성화하세요.')
@@ -168,9 +170,39 @@ def worker(token,commands):
             await asyncio.sleep(.5)
             refresh(g)
             events.put(('audit',None))
+        async def send4(g,text):
+            if not g or g.id!=guild.ID or not guild.LOG4.exists() or not members: return
+            try:
+                room=guild.logroom4(g)
+                if str(room.id)!=guild.LOG4.read_text().strip(): return
+                await room.send(discord.utils.escape_markdown(text[:900]),allowed_mentions=discord.AllowedMentions.none())
+                events.put(('log','서버로그 게시 완료 • '+text.split(' · ')[0]))
+            except Exception as exc:
+                events.put(('log','서버로그 게시 보류 • '+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__)))
+        def channel4(c,action):
+            if c.guild.id!=guild.ID: return
+            events.put(('snapshot',snapshot_for(c.guild)))
+            events.put(('health4',guild.diagnostics4(c.guild)))
+            if '개인공간' in getattr(getattr(c,'category',None),'name','') or any(c.name.endswith(v[1]) for v in guild.ROOMS): return
+            if getattr(c,'category_id',None)==guild.read().get('personalCategory',-1) or '개인공간' in c.name: return
+            return action+' · '+c.name
+        @client.event
+        async def on_guild_channel_create(channel):
+            msg=channel4(channel,'채널 생성')
+            if msg: await send4(channel.guild,msg)
+        @client.event
+        async def on_guild_channel_delete(channel):
+            msg=channel4(channel,'채널 삭제')
+            if msg: await send4(channel.guild,msg)
+        @client.event
+        async def on_guild_channel_update(before,after):
+            if before.name==after.name and before.overwrites==after.overwrites: return
+            msg=channel4(after,'채널 이름 또는 권한 변경')
+            if msg: await send4(after.guild,msg)
         @client.event
         async def on_member_join(member):
             if member.guild.id!=guild.ID or member.bot: return
+            await send4(member.guild,'가입 · '+member.display_name)
             if guild.AUTO.exists():
                 try:
                     async with lock: await guild.assign(member.guild,member.id,guild.TRAINEE,confirm,True)
@@ -180,10 +212,16 @@ def worker(token,commands):
             refresh(member.guild)
         @client.event
         async def on_member_update(before,after):
-            if after.guild.id==guild.ID: refresh(after.guild)
+            if after.guild.id!=guild.ID: return
+            refresh(after.guild)
+            if not after.bot and before.roles!=after.roles:
+                diff=['+ '+r.name for r in after.roles if r not in before.roles]+['- '+r.name for r in before.roles if r not in after.roles]
+                if diff: await send4(after.guild,'역할 변경 · '+after.display_name+' · '+', '.join(diff))
         @client.event
         async def on_member_remove(member):
-            if member.guild.id==guild.ID: refresh(member.guild)
+            if member.guild.id==guild.ID:
+                refresh(member.guild)
+                if not member.bot: await send4(member.guild,'퇴장 · '+member.display_name)
         async def action(mode):
             g=client.get_guild(guild.ID)
             if not client.is_ready() or not g: raise ValueError('__LOCAL_4__ 서버 연결을 확인하세요.')
@@ -220,6 +258,20 @@ def worker(token,commands):
                 events.put(('snapshot',snapshot_for(g)))
                 return
             if isinstance(mode,tuple): return await personnel(g,mode)
+            if mode=='native4':
+                events.put(('native4',await guild.native4(g)))
+                return
+            if mode=='toggle4':
+                if guild.LOG4.exists():
+                    guild.LOG4.unlink()
+                else:
+                    if not members: raise ValueError('Server Members Intent 활성화 후 다시 연결하세요.')
+                    room=guild.logroom4(g)
+                    if not await confirm('이 PC에서 자동 기록을 켤까요?\n'+room.name+' 채널에 가입·퇴장 시 닉네임, 역할 변경 내역, 채널 생성·삭제·변경을 게시합니다.\n채널 열람자에게 공개됩니다. 개인공간과 대화 내용은 제외합니다.\n중복 방지를 위해 한 PC에서만 켜세요.'): return
+                    if guild.logroom4(g).id!=room.id: raise ValueError('서버로그 대상 변경')
+                    guild.atomic_write(guild.LOG4,str(room.id).encode())
+                events.put(('health4',guild.diagnostics4(g)))
+                return
             if mode in ('notice398','audit398','log310','invite310'):
                 try:
                     async with lock:
@@ -251,6 +303,7 @@ def worker(token,commands):
                     events.put(('diaryResult',str(e)))
                 return
             if mode=='check':
+                refresh(g)
                 events.put(('snapshot',snapshot_for(g)))
                 events.put(('log','채널과 역할을 새로고침했습니다.'))
                 return
@@ -408,25 +461,41 @@ def main():
     style.configure('Main.TNotebook.Tab',padding=(15,8),font=('Malgun Gothic',11,'bold'))
     style.configure('Sub.TNotebook.Tab',padding=(12,5))
     style.map('Sub.TNotebook.Tab',background=[('selected','#293951')],foreground=[('selected',fg)])
-    mainnav=ttk.Notebook(shell,style='Main.TNotebook')
-    mainnav.pack(fill='both',expand=True)
+    rail=tk.Frame(shell,bg=surface)
+    rail.pack(side='left',fill='y',padx=(0,14))
+    workspace=ttk.Frame(shell)
+    workspace.pack(side='left',fill='both',expand=True)
     pages={}
+    groups4={}
+    navkeys={}
+    def navigate(page):
+        target=page.master
+        for group,button in navkeys.items():
+            if group!=target: group.pack_forget()
+            button.configure(bg='#244842' if group==target else surface,fg=accent if group==target else fg)
+        target.pack(fill='both',expand=True)
+        target.select(page)
     for section,titles in [
-        ('서버 관리',('채널 현황','권한 관리','작업 기록')),
-        ('상단원',('멤버','개인공간')),
-        ('역할·직책',('역할 관리','직책 설정','역할 표시')),
-        ('게시·투표',('게시글 관리','투표 관리')),
-        ('설정',('연결 설정','동기화','업데이트'))]:
-        group=ttk.Notebook(mainnav,style='Sub.TNotebook',padding=(0,7,0,0))
-        mainnav.add(group,text=section)
+        ('대시보드',('운영 현황',)),
+        ('상단원 관리',('멤버','승급 검토','지원품 지급')),
+        ('역할 관리',('역할 관리','직책 설정','역할 표시')),
+        ('채널 관리',('채널 현황','개인공간')),
+        ('권한 관리',('권한 관리',)),
+        ('게시글 관리',('게시글 관리',)),
+        ('투표 관리',('투표 관리','결과 통계')),
+        ('운영 기록',('서버로그','작업 기록')),
+        ('환경설정',('연결 설정','동기화','업데이트'))]:
+        group=ttk.Notebook(workspace)
+        groups4[section]=group
         for title in titles:
-            page=ttk.Frame(group,padding=(5,10,5,2))
+            page=ttk.Frame(group,padding=(4,9))
             group.add(page,text=title)
             pages[title]=page
+        b4=tk.Button(rail,text=section,anchor='w',width=13,padx=13,pady=8,relief='flat',bd=0,bg=surface,fg=fg,activebackground='#244842',activeforeground=accent,cursor='hand2',command=lambda key=titles[0]:navigate(pages[key]))
+        b4.pack(fill='x',pady=1)
+        navkeys[group]=b4
     def tab(title): return pages[title]
-    def navigate(page):
-        mainnav.select(page.master)
-        page.master.select(page)
+    navigate(tab('운영 현황'))
     channels=tab('채널 현황')
     personal=tab('개인공간')
     roles=tab('역할 관리')
@@ -1008,7 +1077,7 @@ def main():
     from PIL import Image,ImageDraw
     root.title('상단 관리인   /   __LOCAL_4__    '+M.config()['current'])
     root.geometry(f'{min(1100,root.winfo_screenwidth()-36)}x{min(790,root.winfo_screenheight()-80)}')
-    root.minsize(790,610)
+    root.minsize(970,655)
     active=False
     changing=False
     def guarded(fn):
@@ -1180,11 +1249,12 @@ def main():
     ttk.Label(cloudtab,textvariable=state38,wraplength=720,padding=(0,9),foreground=accent).pack(anchor='w')
     row38=ttk.Frame(cloudtab)
     row38.pack(fill='x')
-    caption(cloudtab,'처음에는 기존 PC에서 첫 저장 → 앱 완전 종료 → 새 PC에서 불러오기 순서로 진행하세요.\n동기화 대상은 통합 설문·응답, 역할·채널 ID, 저장한 초안, 게시·직책 이력, 설정 백업, 수습 자동 지정 설정입니다.\nPC의 인증 정보와 개인 채널 대화는 제외됩니다. 같은 저장소에 접근하는 사람은 백업 내용을 볼 수 있습니다.')
+    caption(cloudtab,'처음에는 기존 PC에서 첫 저장 → 앱 완전 종료 → 새 PC에서 불러오기 순서로 진행하세요.\n동기화 대상은 지원품 지급 이력·통합 설문·응답, 역할·채널 ID, 저장한 초안, 게시·직책 이력, 설정 백업, 수습 자동 지정 설정입니다.\nPC의 인증 정보와 개인 채널 대화는 제외됩니다. 같은 저장소에 접근하는 사람은 백업 내용을 볼 수 있습니다.')
     tools38=ttk.Frame(cloudtab)
     tools38.pack(fill='x')
     caption(cloudtab,'충돌 시 자동 덮어쓰지 않습니다. 불러오기 전의 PC 데이터는 sync-backups에 보관합니다.\n복구는 로컬 파일에만 적용됩니다. 동기화된 다른 PC를 사용할 때는 이전 앱을 종료하세요.')
     def reload38():
+        dashboard4()
         drafts.clear()
         drafts.update(guild.TEMPLATES)
         if draftfile.exists(): drafts.update(json.loads(draftfile.read_text('utf8')))
@@ -1294,12 +1364,189 @@ def main():
     caption(updates,'업데이트 내역')
     changes311=ScrolledText(updates,wrap='word',height=5,bg=surface,fg=fg,relief='flat',padx=12,pady=8,spacing3=6)
     changes311.pack(fill='both',expand=True)
-    for item in ['3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['4.4.0    대시보드 · 승급 검토 · 서버로그 · 지원품 기록 · 투표 통계','3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         changes311.insert('end',item+'\n')
     changes311.configure(state='disabled')
     changes311.yview_moveto(0)
     ttk.Button(ghbar,text='GitHub 설정',command=configure).pack(side='left')
     ttk.Button(ghbar,text='GitHub 확인',command=lookup).pack(side='left',padx=6)
+
+    home=tab('운영 현황')
+    profiles={}
+    online4=tk.BooleanVar(value=False)
+    health4=[]
+    kpi=[tk.StringVar(value='—') for _ in range(4)]
+    cards=ttk.Frame(home)
+    cards.pack(fill='x')
+    for idx,(label,dest) in enumerate(zip(('상단원','승급 검토','전체 채널','진행 중 설문'),('멤버','승급 검토','채널 현황','결과 통계'))):
+        cards.columnconfigure(idx,weight=1,uniform='card')
+        block=tk.Frame(cards,bg=surface,padx=13,pady=10,cursor='hand2')
+        block.grid(row=0,column=idx,padx=3,sticky='ew')
+        tk.Label(block,text=label,fg=muted,bg=surface).pack(anchor='w')
+        tk.Label(block,textvariable=kpi[idx],fg=accent,bg=surface,font=('Malgun Gothic',17,'bold')).pack(anchor='w')
+        for part in [block,*block.winfo_children()]: part.bind('<Button-1>',lambda e,key=dest:navigate(tab(key)))
+    section311(home,'빠른 실행')
+    def quick4(dest):
+        if dest=='게시글 관리' and selected[0]!='공지사항':
+            postkey.set('공지사항')
+            select36(True)
+        navigate(tab(dest))
+    shortcuts=ttk.Frame(home)
+    shortcuts.pack(fill='x')
+    for i,(label,dest) in enumerate([('공지 작성','게시글 관리'),('투표 관리','투표 관리'),('직책 변경','멤버'),('지원품 기록','지원품 지급'),('권한 점검','권한 관리'),('동기화','동기화')]):
+        shortcuts.columnconfigure(i%3,weight=1,uniform='quick')
+        ttk.Button(shortcuts,text=label,command=lambda key=dest:quick4(key)).grid(row=i//3,column=i%3,sticky='ew',padx=3,pady=3)
+    homebar=ttk.Frame(home)
+    homebar.pack(fill='x',pady=(10,4))
+    opbutton(homebar,'현황 갱신',lambda:request('check'))
+    section311(homebar,'확인할 사항')
+    def text4(parent):
+        t=ScrolledText(parent,height=4,bg=surface,fg=fg,wrap='word',padx=12,pady=9,relief='flat',spacing3=5,state='disabled')
+        t.pack(fill='both',expand=True)
+        return t
+    def fill4(w,s):
+        w.configure(state='normal')
+        w.delete('1.0','end')
+        w.insert('end',s)
+        w.configure(state='disabled')
+        w.yview_moveto(0)
+    alerts=text4(home)
+    review=tab('승급 검토')
+    caption(review,'디스코드 가입 후 14일이 지난 수습상단원입니다. 직책 변경은 미리보기에서 승인해야 합니다.')
+    candidates=ttk.Treeview(review,columns=('name','date','days'),show='headings',height=5,selectmode='browse')
+    for k,l in zip(candidates['columns'],('상단원','가입일','경과 일수')):
+        candidates.heading(k,text=l)
+    def promote4():
+        sel=candidates.selection()
+        if not sel or not profiles.get(sel[0],[None]*4)[3]: return log('승급 검토 대상을 선택하세요.')
+        navigate(people)
+        query.set('')
+        listing.selection_set(sel[0])
+        listing.see(sel[0])
+        choice.set(guild.STAFF[6])
+        detail()
+    reviewbar=ttk.Frame(review)
+    reviewbar.pack(side='bottom',fill='x',pady=6)
+    opbutton(reviewbar,'멤버 화면에서 검토',promote4)
+    opbutton(reviewbar,'새로고침',lambda:request('check'))
+    sb4=ttk.Scrollbar(review,command=candidates.yview)
+    candidates.configure(yscrollcommand=sb4.set)
+    sb4.pack(side='right',fill='y')
+    candidates.pack(fill='both',expand=True)
+    def profile4():
+        sel=listing.selection()
+        if not sel or sel[0] not in profiles: return log('봇을 제외한 멤버를 선택하세요.')
+        uid=sel[0]
+        name,date,days,eligible,staff=profiles[uid]
+        roles4=roster[uid][4]
+        cfg=guild.read()
+        rooms=', '.join(v[1] for k,v in guild.ROOMS.items() if cfg.get(guild.room_key(uid,k))) or '미등록'
+        items=[name+'   ·   '+roster[uid][3], '가입일  '+date+'   ·   '+(str(days)+'일 경과' if days is not None else '경과일 미확인'), '수습 승급 검토 대상' if eligible else '수습 승급 검토 대상 아님','개인공간  '+rooms,'보유 역할  '+roles4,'','지원품 지급 내역']
+        items+=[r['date']+'  '+r['stage']+'  '+r['item'] for r in guild.aid4() if r['uid']==uid] or ['기록 없음']
+        items+=['','직책 변경 이력']
+        if guild.HISTORY.exists():
+            for line in reversed(guild.HISTORY.read_text('utf8').splitlines()):
+                r=json.loads(line)
+                if r.get('id')==uid: items.append(str(r['time'])+'  '+r['action']+'  '+str(r['before'])+' → '+str(r['after']))
+        w=tk.Toplevel(root,bg=bg)
+        w.title(name+' · 상단원 정보')
+        w.geometry('590x470')
+        fill4(text4(w),'\n'.join(items))
+    ttk.Button(top,text='상세 프로필',command=lambda:guarded(profile4)).pack(side='right')
+    listing.bind('<Double-1>',lambda e:guarded(profile4))
+    aidtab=tab('지원품 지급')
+    caption(aidtab,'게임에서 지급한 뒤 기록하세요. 같은 멤버와 단계는 한 번만 등록됩니다. 데이터 동기화 시 비공개 저장소에 포함됩니다.')
+    aidline=ttk.Frame(aidtab)
+    aidline.pack(fill='x')
+    recipient=ttk.Combobox(aidline,state='readonly',width=29)
+    recipient.pack(side='left')
+    phase=ttk.Combobox(aidline,state='readonly',values=('1차','2차'),width=7)
+    phase.pack(side='left',padx=6)
+    phase.current(0)
+    product=ttk.Combobox(aidtab,values=('250레벨 음양사','250레벨 염력사','영혼이 봉인된 호리병 4개'))
+    product.pack(fill='x',pady=8)
+    caption(aidtab,'목록에서 선택하거나 실제 지급한 물품과 수량을 직접 입력하세요.')
+    ledger=text4(aidtab)
+    recipients={}
+    def save4():
+        if syncbusy or changing or active: return log('진행 중인 작업이 끝난 뒤 기록하세요.')
+        uid=recipients.get(recipient.get())
+        item=product.get().strip()
+        stage=phase.get()
+        if not uid or not item: raise ValueError('상단원과 지급 물품을 확인하세요.')
+        if not messagebox.askyesno('지급 기록',recipient.get()+'\n'+stage+'  '+item+'\n이미 지급한 내역을 기록할까요?',default='no'): return
+        if syncbusy or changing or uid not in profiles: raise ValueError('멤버와 동기화 상태를 다시 확인하세요.')
+        guild.issue4(uid,stage,item)
+        product.set('')
+        dashboard4()
+        log('지급 기록 저장 완료')
+        if leased and flag38.exists(): root.after(1600,lambda:sync38('auto'))
+    ttk.Button(aidline,text='지급 내역 기록',command=lambda:guarded(save4)).pack(side='right')
+    logtab=tab('서버로그')
+    state4=tk.StringVar()
+    ttk.Label(logtab,textvariable=state4,foreground=accent).pack(anchor='w',pady=7)
+    action311(logtab,'서버로그 자동 게시','가입·퇴장, 역할 변경, 채널 변경을 기록합니다.','자동 게시 켜기 / 끄기',lambda:request('toggle4'))
+    caption(logtab,'봇 연결 중에만 작동합니다. 한 PC에서만 켜세요. 퇴장 사유는 구분하지 않습니다.\n대화 본문은 수집하지 않습니다. 전체 공개 채널이면 게시를 보류합니다.')
+    ttk.Button(logtab,text='서버로그 권한 확인',command=lambda:navigate(rights)).pack(anchor='w')
+    results=tab('결과 통계')
+    statbar=ttk.Frame(results)
+    statbar.pack(fill='x')
+    native_text4=tk.StringVar(value='일반 투표 조회를 누르면 공지사항과 건의및투표 채널별 최근 메시지 300개를 확인합니다.')
+    opbutton(statbar,'일반 투표 조회',lambda:request('native4'))
+    ttk.Button(statbar,text='설문 갱신',command=lambda:guarded(chart4)).pack(side='right')
+    caption(results,'통합 설문은 문항별 응답 수, 일반 투표는 전체 득표 수를 기준으로 비율을 계산합니다.')
+    stats=text4(results)
+    def chart4():
+        import re
+        data='통합 설문\n\n'+guild.results4()+'\n\n일반 투표\n\n'+native_text4.get()
+        if stats.get("1.0","end-1c") and getattr(stats,"last4",None)==data: return
+        stats.last4=data
+        fill4(stats,data)
+        stats.configure(state='normal')
+        for i,line in reversed(list(enumerate(data.splitlines(),1))):
+            match=re.search(r'표 \(([0-9.]+)%\)$',line)
+            if match:
+                stats.insert(f'{i}.end','  '+'━'*round(float(match[1])/5),'bar')
+        stats.tag_configure('bar',foreground=accent)
+        stats.configure(state='disabled')
+        stats.yview_moveto(0)
+    def dashboard4():
+        notes=list(health4)
+        state4.set('이 PC 자동 게시  '+(('켜짐' if online4.get() else '연결 대기') if guild.LOG4.exists() else '꺼짐'))
+        due=[u for u,p in profiles.items() if p[3]]
+        kpi[0].set(str(len(profiles))+'명' if online4.get() else '—')
+        kpi[1].set(str(len(due))+'명' if online4.get() else '—')
+        kpi[2].set(str(sum(len(rows) for _,rows in snapshot))+'개' if snapshot else '—')
+        if not online4.get(): notes.append('멤버 정보 대기 중 • 봇 연결과 Server Members Intent를 확인하세요.')
+        seniors=[p[0] for uid,p in profiles.items() if p[2]!=None and roster.get(uid,('','','',''))[3]==guild.STAFF[6] and guild.months4(p[1])]
+        if seniors: notes.append('가입 3개월 이상 · 기여도 검토  '+', '.join(seniors))
+        if due: notes.append('승급 검토  ·  '+', '.join(profiles[u][0] for u in due))
+        selected4=candidates.selection()
+        candidates.delete(*candidates.get_children())
+        for u in sorted(due,key=lambda uid:-profiles[uid][2]):
+            candidates.insert('','end',iid=u,values=profiles[u][:3])
+        if selected4 and selected4[0] in due: candidates.selection_set(selected4[0])
+        recipients.clear()
+        recipients.update({p[0]+' · '+u:u for u,p in profiles.items()})
+        recipient.configure(values=list(recipients))
+        if recipient.get() not in recipients: recipient.set('')
+        try:
+            rows=guild.aid4()
+            fill4(ledger,'\n'.join(r['date'].replace('T',' ')+'   '+profiles.get(r['uid'],[r['uid']])[0]+'   '+r['stage']+'   '+r['item'] for r in reversed(rows)) or '아직 기록된 지급 내역이 없습니다.')
+            notes.append('누적 지원 기록  '+str(len(rows))+'건   ·   운영 직책 '+(str(sum(p[4] for p in profiles.values()))+'명' if online4.get() else '미조회'))
+        except Exception: notes.append('지원 기록 파일을 확인하세요.')
+        try:
+            current=[s for s in guild.surveys().values() if not s.get('removed') and not guild.expired(s)]
+            kpi[3].set(str(len(current))+'건')
+            notes.extend('24시간 내 마감  ·  '+s['title'] for s in current if s['end']-time.time()<=86400)
+            chart4()
+        except Exception: notes.append('설문 파일을 확인하세요.')
+        if latest.get() not in ('—',version,'') and latest.get()[0].isdigit(): notes.append('저장소 버전  '+latest.get()+'  ·  환경설정 → 업데이트')
+        fill4(alerts,'\n'.join(notes+[state4.get(),state38.get()]))
+    def refresh4():
+        dashboard4()
+        root.after(60000,refresh4)
+    refresh4()
 
     root.after(3500,tick)
     def poll():
@@ -1390,9 +1637,20 @@ def main():
                 log(x)
                 messagebox.showinfo('공개 개인일지',x,parent=root)
             elif kind=='view35': receive_roles(x)
-            elif kind=='members': populate(x)
+            elif kind=='profile4':
+                profiles.clear()
+                profiles.update(x or {})
+                online4.set(x is not None)
+                dashboard4()
+            elif kind=='health4':
+                health4[:]=x
+                dashboard4()
+            elif kind=='native4':
+                native_text4.set(x)
+                chart4()
+            elif kind=='members': populate(x); dashboard4()
             elif kind=='audit': history34()
-            elif kind=='snapshot': display(x)
+            elif kind=='snapshot': display(x); dashboard4()
             elif kind=='open':
                 root.deiconify()
                 root.lift()
@@ -1415,6 +1673,10 @@ def main():
                 counts.set('서버 연결 대기 중')
                 receive_roles(([],None,True))
                 populate([])
+                profiles.clear()
+                online4.set(False)
+                health4.clear()
+                dashboard4()
                 memberstate.set('연결 대기')
                 lock(False)
                 status.set(x)
