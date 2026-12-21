@@ -1762,7 +1762,7 @@ def guide49(rules):
     msg='\n'.join(lines)
     if size36(msg)>1950: raise ValueError('안내문이 너무 깁니다. 지원품 이름을 줄여 주세요.')
     return msg
-async def setup49(g,rules,confirm):
+async def setup49(g,rules,confirm,channels_only=False):
     if g.id!=ID: raise ValueError('대상 서버 불일치')
     if re.search(r'github_pat_|gh[pousr]_|-----BEGIN .*PRIVATE KEY',str(rules)): raise ValueError('지원품에 인증 정보를 입력하지 마세요.')
     msg=guide49(rules49(rules))
@@ -1772,12 +1772,17 @@ async def setup49(g,rules,confirm):
     def locate(cs):
         result={}
         for k in ['센터']+names:
-            matches=[c for c in cs if norm398(c.name) in (('support상단지원센터','상단지원센터') if k=='센터' else (k,))]
-            if len(matches)>1 or (matches and ids.get(k)!=matches[0].id) or (not matches and k in ids):
-                raise ValueError(k+' 이름 중복 또는 기존 채널 ID 불일치 • 기존 채널을 변경하지 않았습니다.')
+            matches=[c for c in cs if norm398(c.name) in (('support상단지원센터','상단지원센터','support지원센터','지원센터') if k=='센터' else (k,))]
+            if len(matches)>1: raise ValueError(k+' 이름 중복 • 자동 생성 중단')
+            if k in ids and any(c.id==ids[k] and c not in matches for c in cs):
+                raise ValueError(k+' 이름 변경 감지 • 기존 채널을 확인하세요.')
             if matches:
                 c=matches[0]
-                if k!='센터' and c.category_id!=ids.get('센터'): raise ValueError('지원 채널 위치를 확인하세요.')
+                if k in ids and ids[k]!=c.id: raise ValueError(k+' 기존 채널 ID와 다릅니다.')
+                types=(discord.CategoryChannel,) if k=='센터' else ((discord.TextChannel,discord.ForumChannel) if k=='도움요청' else (discord.TextChannel,))
+                if not isinstance(c,types): raise ValueError(k+' 채널 유형 확인 필요')
+                if k!='센터' and ('센터' not in result or c.category_id!=result['센터'].id):
+                    raise ValueError(k+' 채널이 다른 위치에 있습니다. 이동하거나 이름을 확인하세요.')
                 result[k]=c
         return result
     def persist():
@@ -1786,8 +1791,19 @@ async def setup49(g,rules,confirm):
             d['ids']=ids
             store49(d)
     channels=locate(await g.fetch_channels())
-    if not await confirm('지원센터 생성 또는 갱신 • '+('포럼 지원' if 'COMMUNITY' in g.features else '도움요청은 일반 채팅')+'\n지원안내·지원신청은 전체 열람, 도움요청은 전체 작성입니다. 신청 내역은 매니저와 동기화 저장소에 보관합니다. 처리 시 신청자에게 DM을 보냅니다.\n\n'+msg): return
-    channels=locate(await g.fetch_channels())
+    existing={k:c.id for k,c in channels.items()}
+    if len(existing)<4:
+        p=g.me.guild_permissions
+        if not p.manage_channels: raise ValueError('상단_관리인 역할의 채널 관리 권한이 필요합니다.')
+        if '센터' in channels and not channels['센터'].permissions_for(g.me).manage_channels:
+            raise ValueError('지원센터에서 봇의 채널 관리 권한을 확인하세요.')
+    if not channels_only:
+        if not await confirm('지원센터 생성 또는 갱신 • '+('포럼 지원' if 'COMMUNITY' in g.features else '도움요청은 일반 채팅')+'\n지원안내·지원신청은 전체 열람, 도움요청은 전체 작성입니다. 신청 내역은 매니저와 동기화 저장소에 보관합니다. 처리 시 신청자에게 DM을 보냅니다.\n\n'+msg): return
+        channels=locate(await g.fetch_channels())
+        if existing!={k:c.id for k,c in channels.items()}: raise ValueError('채널 변경 감지 • 다시 시도하세요.')
+    ids.update(existing)
+    for key,tag in [('지원안내','guide'),('지원신청','board')]:
+        if key not in existing: ids.pop(tag,None)
     if '센터' not in channels:
         cat=await g.create_category('🎁 SUPPORT ┃ 상단 지원센터',reason='신규 상단원 지원')
         ids['센터']=cat.id
@@ -1805,6 +1821,15 @@ async def setup49(g,rules,confirm):
         ids[k]=c.id
         channels[k]=c
         persist()
+    checked=locate(await g.fetch_channels())
+    if len(checked)!=4 or any(ids.get(k)!=c.id for k,c in checked.items()):
+        raise ValueError('채널 생성 결과 확인 필요 • 지원 설정에서 다시 시도하세요.')
+    with desk_lock:
+        d=desk49()
+        d.update(ids=ids,channels491=True)
+        store49(d)
+    if channels_only:
+        return '지원센터 채널 3개 확인 완료 • '+('안내판 등록됨' if 'board' in ids and 'guide' in ids else '지원 설정에서 안내문·신청 버튼을 게시하세요.')
     for k,tag,content,view in [('지원안내','guide',msg,None),('지원신청','board','## 🎁 지원 신청\n신청서는 운영진이 매니저에서 확인합니다. 처리 결과는 DM 또는 내 신청 현황에서 확인하세요.\n캐릭터명과 신청 내용은 운영용 저장소에 보관됩니다. 개인정보를 입력하지 마세요.',Center49())]:
         c=channels[k]
         target=None
