@@ -1548,18 +1548,20 @@ LOG4=Path('serverlog4.local')
 AID4=Path('aid4.json')
 def aid4():
     return json.loads(AID4.read_text('utf8')) if AID4.exists() else []
-def issue4(uid,stage,item,ticket=None):
+def issue4(uid,stage,item,ticket=None,meta=None):
     with desk_lock:
         if any(r['uid']==uid and r['stage']==stage and r['status'] in OPEN49 and r['id']!=ticket for r in desk49()['records']):
             raise ValueError('접수된 신청이 있습니다. 지원 관리에서 처리하세요.')
-        return _issue49(uid,stage,item,ticket)
-def _issue49(uid,stage,item,ticket):
+        return _issue49(uid,stage,item,ticket,meta)
+def _issue49(uid,stage,item,ticket,meta):
     rows=aid4()
-    if not uid.isdecimal() or stage not in ('1차','2차') or not 0<len(item.strip())<=120:
+    if not uid.isdecimal() or stage not in (*STAGES,'상시') or not 0<len(item.strip())<=120:
         raise ValueError('대상과 지원품을 확인하세요.')
-    if any(r['uid']==uid and r['stage']==stage for r in rows):
+    if stage!='상시' and any(r['uid']==uid and r['stage']==stage for r in rows):
         raise ValueError('이미 지급한 단계입니다. 기존 기록을 확인하세요.')
     rows.append(dict(uid=uid,stage=stage,item=item.strip(),date=datetime.datetime.now().isoformat(timespec='minutes')))
+    if meta:
+        rows[-1].update(receipt=uuid.uuid4().hex,public=meta,posted=0)
     if ticket: rows[-1]["ticket"]=ticket
     atomic_write(AID4,canonical(rows))
 def profiles4(g):
@@ -1635,12 +1637,14 @@ async def native4(g):
 import threading
 desk_lock=threading.RLock()
 DESK=Path('support49.json')
-STAGES=('1차','2차')
+STAGES=('1차','2차','3차')
 OPEN49=('접수','검토 중','지급 예정')
-DEFAULT49=[dict(enabled=False,days=0,items=['250레벨 음양사 1기','250레벨 염력사 1기'],prior=False),
-           dict(enabled=False,days=14,items=['영혼이 봉인된 호리병 4개'],prior=False)]
+DEFAULT49=[dict(enabled=False,days=0,items=['영웅의 영혼석 20개 + 손자병법 3개'],prior=False),
+           dict(enabled=False,days=3,items=['250레벨 음양사 1기','250레벨 염력사 1기'],prior=False),
+           dict(enabled=False,days=7,items=['철괴리의 호리병 40개','영혼이 봉인된 호리병 2개'],prior=False)]
 def rules49(raw):
-    if not isinstance(raw,list) or len(raw)!=2: raise ValueError('지원 단계 확인 필요')
+    if not isinstance(raw,list) or len(raw) not in (2,3): raise ValueError('지원 단계 확인 필요')
+    if len(raw)==2: raw.append(json.loads(json.dumps(DEFAULT49[2])))
     for j,r in enumerate(raw):
         if type(r['days'])!=int or not 0<=r['days']<=3650: raise ValueError('가입 조건은 0~3650일로 입력하세요.')
         if not isinstance(r['items'],list) or not 1<=len(r['items'])<=10 or len(set(r['items']))!=len(r['items']) or any(not isinstance(v,str) or not v.strip() or len(v)>60 or '\n' in v for v in r['items']):
@@ -1679,14 +1683,14 @@ def submit49(m,j,rule,item,char,reason):
         d['records'].append(row)
         store49(d)
         return row
-def change49(ticket,state,uid=None):
+def change49(ticket,state,uid=None,meta=None):
     with desk_lock:
         d=desk49()
         row=next((r for r in d['records'] if r['id']==ticket),None)
         if not row or row['status'] not in OPEN49: raise ValueError('이미 처리된 신청입니다.')
         if uid is not None and (row['uid']!=str(uid) or state!='취소'): raise ValueError('본인의 신청만 취소할 수 있습니다.')
         if state not in {'접수':['검토 중','지급 예정','반려','취소'],'검토 중':['지급 예정','반려','취소'],'지급 예정':['지급 완료','반려']}[row['status']]: raise ValueError('현재 단계에서는 처리할 수 없습니다. 승인 후 지급 완료를 선택하세요.')
-        if state=='지급 완료': issue4(row['uid'],row['stage'],row['item'],ticket)
+        if state=='지급 완료': issue4(row['uid'],row['stage'],row['item'],ticket,meta)
         row.update(status=state,changed=stamp49())
         store49(d)
         return row
@@ -1742,12 +1746,14 @@ class Center49(discord.ui.View):
     async def first(self,i,b): await self.start(i,0)
     @discord.ui.button(label='2차 지원 신청',custom_id='center49:second',style=discord.ButtonStyle.primary)
     async def second(self,i,b): await self.start(i,1)
+    @discord.ui.button(label='3차 지원 신청',custom_id='center49:third',style=discord.ButtonStyle.primary)
+    async def third(self,i,b): await self.start(i,2)
     @discord.ui.button(label='내 신청 현황',custom_id='center49:status')
     async def status(self,i,b):
         rows=[r for r in access49(i)['records'] if r['uid']==str(i.user.id)]
         paid=[a for a in aid4() if a['uid']==str(i.user.id)]
         lines=[r['stage']+' · '+r['status']+' · '+r['item'] for r in rows[-6:]]
-        lines+=['지급 기록 · '+a['stage']+' · '+a['item'] for a in paid if not a.get('ticket')]
+        lines+=['지급 기록 · '+a['stage']+' · '+a['item'] for a in paid[-6:] if not a.get('ticket')]
         await i.response.send_message('\n'.join(lines) or '신청 내역이 없습니다.',ephemeral=True,view=Cancel49([r for r in rows if r['status'] in OPEN49[:2]]),allowed_mentions=NO_PING)
     async def on_error(self,i,e,item): await board_error(i,e)
 
@@ -1768,7 +1774,7 @@ async def setup49(g,rules,confirm,channels_only=False):
     msg=guide49(rules49(rules))
     old=desk49()['ids']
     ids=old.copy()
-    names=['지원안내','지원신청','도움요청']
+    names=['지원안내','지원신청','도움요청','지원내역']
     def locate(cs):
         result={}
         for k in ['센터']+names:
@@ -1792,13 +1798,13 @@ async def setup49(g,rules,confirm,channels_only=False):
             store49(d)
     channels=locate(await g.fetch_channels())
     existing={k:c.id for k,c in channels.items()}
-    if len(existing)<4:
+    if len(existing)<5:
         p=g.me.guild_permissions
         if not p.manage_channels: raise ValueError('상단_관리인 역할의 채널 관리 권한이 필요합니다.')
         if '센터' in channels and not channels['센터'].permissions_for(g.me).manage_channels:
             raise ValueError('지원센터에서 봇의 채널 관리 권한을 확인하세요.')
     if not channels_only:
-        if not await confirm('지원센터 생성 또는 갱신 • '+('포럼 지원' if 'COMMUNITY' in g.features else '도움요청은 일반 채팅')+'\n지원안내·지원신청은 전체 열람, 도움요청은 전체 작성입니다. 신청 내역은 매니저와 동기화 저장소에 보관합니다. 처리 시 신청자에게 DM을 보냅니다.\n\n'+msg): return
+        if not await confirm('지원센터 생성 또는 갱신 • '+('포럼 지원' if 'COMMUNITY' in g.features else '도움요청은 일반 채팅')+'\n지원내역은 지급 대상·품목·회수 내역·담당자 공개, 지원안내·지원신청은 전체 열람, 도움요청은 전체 작성입니다. 신청 내역은 매니저와 동기화 저장소에 보관합니다. 처리 시 신청자에게 DM을 보냅니다.\n\n'+msg): return
         channels=locate(await g.fetch_channels())
         if existing!={k:c.id for k,c in channels.items()}: raise ValueError('채널 변경 감지 • 다시 시도하세요.')
     ids.update(existing)
@@ -1817,20 +1823,20 @@ async def setup49(g,rules,confirm,channels_only=False):
         kw=dict(category=cat,overwrites=ov,reason='상단 지원센터')
         if helpdesk and 'COMMUNITY' in g.features:
             c=await g.create_forum('🤝ㆍ도움요청',available_tags=[discord.ForumTag(name=t) for t in ('도움 필요','진행 중','해결 완료','사냥','퀘스트','제작','육성 상담')],**kw)
-        else: c=await g.create_text_channel(['📋ㆍ지원안내','🎁ㆍ지원신청','🤝ㆍ도움요청'][idx],**kw)
+        else: c=await g.create_text_channel(['📋ㆍ지원안내','🎁ㆍ지원신청','🤝ㆍ도움요청','📦ㆍ지원내역'][idx],**kw)
         ids[k]=c.id
         channels[k]=c
         persist()
     checked=locate(await g.fetch_channels())
-    if len(checked)!=4 or any(ids.get(k)!=c.id for k,c in checked.items()):
+    if len(checked)!=5 or any(ids.get(k)!=c.id for k,c in checked.items()):
         raise ValueError('채널 생성 결과 확인 필요 • 지원 설정에서 다시 시도하세요.')
     with desk_lock:
         d=desk49()
         d.update(ids=ids,channels491=True)
         store49(d)
     if channels_only:
-        return '지원센터 채널 3개 확인 완료 • '+('안내판 등록됨' if 'board' in ids and 'guide' in ids else '지원 설정에서 안내문·신청 버튼을 게시하세요.')
-    for k,tag,content,view in [('지원안내','guide',msg,None),('지원신청','board','## 🎁 지원 신청\n신청서는 운영진이 매니저에서 확인합니다. 처리 결과는 DM 또는 내 신청 현황에서 확인하세요.\n캐릭터명과 신청 내용은 운영용 저장소에 보관됩니다. 개인정보를 입력하지 마세요.',Center49())]:
+        return '지원센터 채널 4개 확인 완료 • '+('안내판 등록됨' if 'board' in ids and 'guide' in ids else '지원 설정에서 안내문·신청 버튼을 게시하세요.')
+    for k,tag,content,view in [('지원안내','guide',msg,None),('지원신청','board','## 🎁 지원 신청\n지급 완료 시 캐릭터명·차수·품목·회수 내역이 지원내역에 공개됩니다. 신청서는 운영진이 매니저에서 확인합니다. 처리 결과는 DM 또는 내 신청 현황에서 확인하세요.\n캐릭터명과 신청 내용은 운영용 저장소에 보관됩니다. 개인정보를 입력하지 마세요.',Center49())]:
         c=channels[k]
         target=None
         if tag in ids:
@@ -1848,3 +1854,46 @@ async def setup49(g,rules,confirm,channels_only=False):
         d['rules']=rules
         store49(d)
     return '지원센터 게시 및 설정 저장 완료'
+
+
+def pending492():
+    return [r for r in aid4() if r.get('receipt') and not r.get('posted')]
+
+async def flush492(g):
+    if g.id!=ID: raise ValueError('서버 확인 필요')
+    todo=pending492()
+    if not todo: return '지원내역 게시 대기 없음'
+    try:
+        ids=desk49()['ids']
+        c=await g.fetch_channel(ids['지원내역'])
+        if c.guild.id!=ID or c.category_id!=ids['센터'] or norm398(c.name)!='지원내역':
+            raise ValueError('지원내역 위치 확인')
+        perms=c.permissions_for(g.me)
+        if not (perms.view_channel and perms.read_message_history and perms.send_messages):
+            raise ValueError('채널 보기·기록 읽기·메시지 보내기 권한 확인')
+        found={}
+        markers={'기록 '+r['receipt'] for r in todo}
+        async for m in c.history(limit=None):
+            if m.author.id!=g.me.id: continue
+            key=m.content.split('\n')[-1]
+            if key in markers: found[key]=m.id
+            if len(found)==len(markers): break
+        def clean(v):
+            return discord.utils.escape_markdown(discord.utils.escape_mentions(' '.join(v.split())[:120]))
+        for r in todo:
+            key='기록 '+r['receipt']
+            mid=found.get(key)
+            if not mid:
+                meta=r['public']
+                body='\n'.join(['## 📦 '+r['stage']+' 지원 지급 완료','지급일시  '+r['date'].replace('T',' '),
+                    '지급 대상  '+clean(meta['name']),'지급 물품  '+clean(r['item']),
+                    '회수 물품  '+clean(meta['back'] or '없음'),'지급 담당  '+clean(meta['staff']),key])
+                mid=(await c.send(body,allowed_mentions=NO_PING)).id
+            with desk_lock:
+                rows=aid4()
+                next(a for a in rows if a.get('receipt')==r['receipt'])['posted']=mid
+                atomic_write(AID4,canonical(rows))
+        return f'지원내역 {len(todo)}건 게시 확인 완료'
+    except Exception as e:
+        detail=str(e) if isinstance(e,ValueError) else type(e).__name__
+        return '지급 기록 유지 · 게시 보류 '+detail+' · 지원 설정에서 채널 생성·복구 후 재시도'

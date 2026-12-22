@@ -226,10 +226,16 @@ def worker(token,commands):
         async def action(mode):
             g=client.get_guild(guild.ID)
             if not client.is_ready() or not g: raise ValueError('__LOCAL_4__ 서버 연결을 확인하세요.')
+            if mode=='publish492':
+                async with lock:
+                    result=await guild.flush492(g)
+                events.put(('support49',result))
+                return
             if mode=='channels491':
                 try:
                     async with lock:
                         result=await guild.setup49(g,guild.desk49()['rules'],None,channels_only=True)
+                        if guild.pending492(): result=await guild.flush492(g)
                     events.put(('snapshot',snapshot_for(g)))
                 except discord.Forbidden:
                     result='지원센터 생성 보류 • 봇의 채널 관리 및 역할 관리 권한을 확인하세요.'
@@ -245,8 +251,11 @@ def worker(token,commands):
                     events.put(('snapshot',snapshot_for(g)))
                 return
             if isinstance(mode,tuple) and mode[0]=='process49':
-                _,ticket,state=mode
-                row=guild.change49(ticket,state)
+                _,ticket,state,meta=mode
+                row=guild.change49(ticket,state,meta=meta)
+                if meta:
+                    async with lock:
+                        events.put(('log',await guild.flush492(g)))
                 events.put(('support49',state+' 기록 완료'))
                 try:
                     person=g.get_member(int(row['uid'])) or await g.fetch_member(int(row['uid']))
@@ -1396,7 +1405,7 @@ def main():
     caption(updates,'업데이트 내역')
     changes311=ScrolledText(updates,wrap='word',height=5,bg=surface,fg=fg,relief='flat',padx=12,pady=8,spacing3=6)
     changes311.pack(fill='both',expand=True)
-    for item in ['4.9.1    지원센터 채널 최초 자동 생성 및 복구','4.9.0    지원센터 · 신청과 승인 · 지급 이력 · 통계 및 결과 알림','4.4.0    대시보드 · 승급 검토 · 서버로그 · 지원품 기록 · 투표 통계','3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['4.9.2    지원내역 자동 게시 · 3차 신청 · 상시 지급 기록','4.9.1    지원센터 채널 최초 자동 생성 및 복구','4.9.0    지원센터 · 신청과 승인 · 지급 이력 · 통계 및 결과 알림','4.4.0    대시보드 · 승급 검토 · 서버로그 · 지원품 기록 · 투표 통계','3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         changes311.insert('end',item+'\n')
     changes311.configure(state='disabled')
     changes311.yview_moveto(0)
@@ -1492,7 +1501,7 @@ def main():
     aidline.pack(fill='x')
     recipient=ttk.Combobox(aidline,state='readonly',width=29)
     recipient.pack(side='left')
-    phase=ttk.Combobox(aidline,state='readonly',values=('1차','2차'),width=7)
+    phase=ttk.Combobox(aidline,state='readonly',values=(*guild.STAGES,'상시'),width=7)
     phase.pack(side='left',padx=6)
     phase.current(0)
     product=ttk.Combobox(aidtab,values=('250레벨 음양사','250레벨 염력사','영혼이 봉인된 호리병 4개'))
@@ -1500,6 +1509,15 @@ def main():
     caption(aidtab,'목록에서 선택하거나 실제 지급한 물품과 수량을 직접 입력하세요.')
     ledger=text4(aidtab)
     recipients={}
+    def details492(name):
+        from tkinter import simpledialog
+        staff=simpledialog.askstring('지원내역 공개 기록','공개할 지급 담당자 닉네임 (필수)',parent=root)
+        if staff is None: return
+        back=simpledialog.askstring('지원내역 공개 기록','회수 물품과 수량 (없으면 빈칸)',parent=root)
+        if back is None: return
+        if not staff.strip() or len(staff)>32 or len(back)>120: raise ValueError('담당자 1~32자, 회수 내역 120자 이하')
+        if not messagebox.askyesno('지원내역 공개 확인',f'지급 대상 {name} · 담당 {staff} · 회수 {back or "없음"}\n차수·지급 물품과 함께 지원내역 채널에 게시할까요?',default='no'): return
+        return dict(name=name,staff=staff.strip(),back=back.strip())
     def save4():
         if syncbusy or changing or active: return log('진행 중인 작업이 끝난 뒤 기록하세요.')
         uid=recipients.get(recipient.get())
@@ -1508,7 +1526,11 @@ def main():
         if not uid or not item: raise ValueError('상단원과 지급 물품을 확인하세요.')
         if not messagebox.askyesno('지급 기록',recipient.get()+'\n'+stage+'  '+item+'\n이미 지급한 내역을 기록할까요?',default='no'): return
         if syncbusy or changing or uid not in profiles: raise ValueError('멤버와 동기화 상태를 다시 확인하세요.')
-        guild.issue4(uid,stage,item)
+        meta=details492(profiles[uid][0])
+        if not meta: return
+        if active or syncbusy or changing: raise ValueError('작업 완료 후 다시 시도하세요.')
+        guild.issue4(uid,stage,item,meta=meta)
+        if online4.get(): request('publish492')
         product.set('')
         dashboard4()
         log('지급 기록 저장 완료')
@@ -1551,7 +1573,7 @@ def main():
     editors49=[]
     columns49=ttk.Frame(center)
     columns49.pack(fill='x')
-    for j in range(2):
+    for j in range(3):
         group49=ttk.Frame(columns49,padding=8)
         group49.pack(side='left',expand=True,fill='both')
         active49=tk.BooleanVar()
@@ -1559,7 +1581,7 @@ def main():
         days49=ttk.Entry(group49,width=8)
         ttk.Label(group49,text='디스코드 가입 후 경과일').pack(anchor='w',pady=(8,2))
         days49.pack(anchor='w')
-        items49=ScrolledText(group49,width=30,height=4,bg=surface,fg=fg,insertbackground=fg,relief='flat',padx=5,pady=5)
+        items49=ScrolledText(group49,width=20,height=4,bg=surface,fg=fg,insertbackground=fg,relief='flat',padx=5,pady=5)
         items49.pack(fill='x',pady=6)
         prior49=tk.BooleanVar()
         if j: ttk.Checkbutton(group49,text='1차 지급 완료 후에만 신청',variable=prior49).pack(anchor='w')
@@ -1581,9 +1603,10 @@ def main():
     start49=ttk.Frame(center)
     start49.pack(fill='x',pady=6)
     opbutton(start49,'채널 생성·복구',lambda:request('channels491'))
-    opbutton(start49,'안내문·신청 버튼 게시 및 설정 적용',lambda:guarded(apply49))
+    opbutton(start49,'안내문·신청 버튼 적용',lambda:guarded(apply49))
     ttk.Button(start49,text='저장값 복원',command=lambda:guarded(restore49)).pack(side='right')
-    caption(center,'승인하면 지원안내·지원신청·도움요청을 만들고 안내문과 접수 조건을 적용합니다. 기존 신청은 유지됩니다.')
+    opbutton(start49,'게시 재시도',lambda:request('publish492'))
+    caption(center,'채널 생성·복구 시 지원내역을 만들고 대기 건을 게시합니다. 기존 지급 이력은 공개하지 않습니다.')
     caption(center,'신청자 정보와 신청 사유는 이 프로그램 및 데이터 저장소 접근자가 볼 수 있습니다. 부계정 여부는 직접 확인하세요.')
     queue49=tab('신청 관리')
     count49=tk.StringVar()
@@ -1620,7 +1643,11 @@ def main():
         msg=row['name']+'  /  '+row['char']+'\n'+row['stage']+'  '+row['item']+'\n'
         msg+=('게임에서 실제로 전달한 것이 맞습니까? 지급 이력에 등록됩니다.' if state=='지급 완료' else state+' 상태로 변경할까요?')
         if messagebox.askyesno('신청 처리',msg+'\n신청자에게 결과 DM을 보냅니다.',default='no'):
-            request(('process49',row['id'],state))
+            meta=None
+            if state=='지급 완료':
+                meta=details492(row['char'])
+                if not meta: return
+            request(('process49',row['id'],state,meta))
     actions49=ttk.Frame(queue49)
     actions49.pack(fill='x')
     for label49,state49 in [('지급 완료','지급 완료'),('승인','지급 예정'),('검토 시작','검토 중'),('반려','반려')]:
@@ -1640,7 +1667,7 @@ def main():
         if sel and tickets.exists(sel[0]): tickets.selection_set(sel[0])
         detail49()
         n=sum(r['status'] in guild.OPEN49 for r in rows)
-        count49.set(f'신청 {len(rows)}건    진행 중 {n}건    누적 지급 {len(paid)}건')
+        count49.set(f'신청 {len(rows)}건    진행 중 {n}건    누적 지급 {len(paid)}건    게시 대기 {len(guild.pending492())}건')
         lines=[count49.get(),'']
         for title,counts49 in [('신청 상태',Counter(r['status'] for r in rows)),('월별 지급',Counter(r['date'][:7] for r in paid)),('품목별 지급',Counter(r['item'] for r in paid))]:
             lines+=[title]+[str(k)+'   '+str(v)+'건' for k,v in sorted(counts49.items(),reverse=True)]+['']
@@ -1839,7 +1866,7 @@ def main():
                     attempted491=True
                     try:
                         import hashlib
-                        if guild.desk49().get('channels491'):
+                        if guild.desk49().get('channels491') and '지원내역' in guild.desk49()['ids'] and not guild.pending492():
                             support491.set('지원센터 설치 기록 있음 • 누락 시 채널 생성·복구를 누르세요.')
                         elif hashlib.sha256(str(guild.ID).encode()).hexdigest()=='99ec076e8ce8d53dd8dea85fc46426028a538f55a5da88a647e29a2cc20d326c':
                             support491.set('지원센터 채널 확인 중')

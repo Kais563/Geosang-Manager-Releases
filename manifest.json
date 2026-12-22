@@ -1,9 +1,9 @@
 {
   "app": "guild-manager-public",
   "format": 1,
-  "version": "4.9.1",
+  "version": "4.9.2",
   "sha256": {
-    "panel.py": "f6ccd0746ad34e12e8a91913ed8d4a5e9e3b2ff907e479697b007f6de994333d",
-    "guild.py": "3a5797d3836b2352da04e15c3c86e5c3e7598a2948c2d5b420e3488a1284608e"
+    "panel.py": "0c2e082e9c1178065fe09182ee56c464602a8b7cb40cd5415513d684396075bc",
+    "guild.py": "cb1b2ebec5a4bf9ad48de327032c04341337e49ce9b86be3b89253a5217b26ef"
   }
 }
