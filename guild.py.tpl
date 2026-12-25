@@ -1897,3 +1897,125 @@ async def flush492(g):
     except Exception as e:
         detail=str(e) if isinstance(e,ValueError) else type(e).__name__
         return '지급 기록 유지 · 게시 보류 '+detail+' · 지원 설정에서 채널 생성·복구 후 재시도'
+
+# Pawn desk: a private category, individually scoped public boards and private tickets.
+BANK493='🏦 BANK ┃ 상단 전당포'
+ROOMS493=('📢ㆍ전당포안내','📝ㆍ대여신청','📋ㆍ대여및상환내역','💰ㆍ자금관리')
+ACCESS493=('담당자만','상단원 열람','상단원 작성')
+BANK_TAG='bank493:'
+bank_busy493=threading.Lock()
+
+def bank_roles493(g,names):
+    if not names or not set(names)<=set(STAFF[:5]): raise ValueError('담당 직책을 선택하세요.')
+    out=[]
+    for name in names:
+        found=[r for r in g.roles if r.name==name]
+        if len(found)!=1: raise ValueError(name+' 직책이 없거나 중복입니다. 직책 선택을 확인하세요.')
+        out.append(found[0])
+    return out
+
+def bank_acl493(g,staff,mode,member=None):
+    acl={g.default_role:discord.PermissionOverwrite(view_channel=False,send_messages=False,
+        create_public_threads=False,create_private_threads=False,send_messages_in_threads=False,
+        create_instant_invite=False,add_reactions=False)}
+    if mode:
+        for name in STAFF[5:8]:
+            for role in bank_roles_member493(g,name):
+                acl[role]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=mode==2)
+    for target in [*staff,g.me]+([member] if member else []):
+        acl[target]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=True,attach_files=True,embed_links=True)
+    return acl
+
+def bank_roles_member493(g,name):
+    hits=[r for r in g.roles if r.name==name]
+    if len(hits)>1: raise ValueError(name+' 역할 중복')
+    return hits
+
+def bank_plan493(channels):
+    def one(name,kind):
+        hits=[c for c in channels if norm398(c.name)==norm398(name)]
+        if len(hits)>1 or (hits and not isinstance(hits[0],kind)): raise ValueError(name+' 중복 또는 유형 오류')
+        return hits[0] if hits else None
+    cat=one(BANK493,discord.CategoryChannel)
+    rooms=[one(n,discord.TextChannel) for n in ROOMS493]
+    for c in rooms:
+        if c and (not cat or c.category_id!=cat.id or not (c.topic or '').startswith(BANK_TAG)):
+            raise ValueError(c.name+' 기존 채널 보호를 위해 중단했습니다. 위치와 이름을 확인하세요.')
+    return cat,rooms
+
+def bank_sig493(c):
+    if not c:return None
+    return (c.id,getattr(c,'topic',None),sorted((x.id,*[v.value for v in o.pair()]) for x,o in c.overwrites.items()))
+
+async def setupbank493(g,names,modes,opened,confirm):
+    if g.id!=ID or len(modes)!=4 or modes[1] not in (0,1) or modes[3]!=0 or any(m not in range(3) for m in modes):
+        raise ValueError('대상 서버 및 권한 확인 필요')
+    if not g.me.guild_permissions.manage_channels or not g.me.guild_permissions.manage_roles:
+        raise ValueError('봇의 채널 관리와 역할 관리 권한이 필요합니다.')
+    staff=bank_roles493(g,names)
+    if any(modes) and not any(bank_roles_member493(g,n) for n in STAFF[5:8]):
+        raise ValueError('수습상단원·상단원·정예상단원 역할을 먼저 생성하세요.')
+    acls=[bank_acl493(g,staff,m) for m in modes]
+    cat,rooms=bank_plan493(await g.fetch_channels())
+    sig=list(map(bank_sig493,[cat,*rooms]))
+    msg=['전당포 채널 생성 및 권한 적용','담당자 작성 가능  '+' / '.join(names),
+         '상단원 범위  수습·정식·정예','신청 접수 '+('열기' if opened else '닫기')]
+    msg += [('기존 권한 교체  ' if c else '새로 생성  ')+n+' · '+ACCESS493[m] for n,c,m in zip(ROOMS493,rooms,modes)]
+    msg+=['신청 안내 버튼을 게시·갱신합니다. 기존 개인 상담방 권한은 유지됩니다.','서버 소유자와 관리자는 비공개 채널도 볼 수 있습니다.']
+    if not await confirm('\n'.join(msg)):return '전당포 변경 취소'
+    if not bank_busy493.acquire(False):raise ValueError('신청 처리 중입니다. 다시 시도하세요.')
+    try:
+        cat,rooms=bank_plan493(await g.fetch_channels())
+        if sig!=list(map(bank_sig493,[cat,*rooms])) or bank_roles493(g,names)!=staff:
+            raise ValueError('권한 또는 채널 변경 감지. 다시 확인하세요.')
+        if not cat:
+            cat=await g.create_category(BANK493,overwrites=bank_acl493(g,[],0),reason='상단 전당포')
+        for j in (3,0,2,1):
+            c=rooms[j]
+            topic=BANK_TAG+'닫힘'
+            if not c:
+                c=await g.create_text_channel(ROOMS493[j],category=cat,topic=topic,overwrites=acls[j],reason='전당포 생성')
+            else:
+                c=await c.edit(overwrites=acls[j],reason='전당포 권한 적용')
+            rooms[j]=c
+        c=rooms[1]
+        old=None
+        ref=c.topic.split(':')[-1]
+        if ref.isdecimal():
+            try: old=await c.fetch_message(int(ref))
+            except discord.NotFound:pass
+        if old and old.author.id!=g.me.id:raise ValueError('전당포 신청 안내 작성자가 다릅니다.')
+        body='## 🏦 상단 전당포\n'+('아래 버튼으로 개인 신청방을 열어 주세요. 본인·담당자·서버 관리자가 볼 수 있습니다. 신청은 대여 승인이 아닙니다.' if opened else '현재 대여 신청 접수가 닫혀 있습니다.')
+        opts=dict(content=body,view=Bank493() if opened else None,allowed_mentions=NO_PING)
+        post=await old.edit(**opts) if old else await c.send(**opts)
+        await c.edit(topic=BANK_TAG+('접수중' if opened else '닫힘')+':'+str(post.id))
+        return '전당포 4개 채널 적용 완료 · 신청 '+('접수 중' if opened else '닫힘')
+    finally:bank_busy493.release()
+
+class Bank493(discord.ui.View):
+    def __init__(self):super().__init__(timeout=None)
+    @discord.ui.button(label='비공개 대여 신청방 열기',custom_id='bank493:open',style=discord.ButtonStyle.primary)
+    async def open_room(self,i,b):
+        await i.response.defer(ephemeral=True)
+        if not bank_busy493.acquire(False):
+            return await i.followup.send('다른 신청 처리 중입니다. 잠시 후 다시 시도하세요.',ephemeral=True)
+        try:
+            g=i.guild
+            if not g or g.id!=ID or i.user.bot:raise ValueError('대상 서버를 확인하세요.')
+            channels=await g.fetch_channels()
+            cat,rooms=bank_plan493(channels)
+            c=rooms[1]
+            if not c or i.channel_id!=c.id or c.topic!=BANK_TAG+'접수중:'+str(i.message.id) or not c.permissions_for(i.user).view_channel:
+                raise ValueError('현재 접수 중인 안내판을 사용하세요.')
+            staff=[r for r,o in c.overwrites.items() if isinstance(r,discord.Role) and r.name in STAFF[:5] and o.send_messages and o.view_channel]
+            if not staff:raise ValueError('운영진에게 담당 직책 설정을 요청하세요.')
+            key='loan493:'+str(i.user.id)
+            room=next((x for x in channels if x.category_id==cat.id and getattr(x,'topic',None)==key),None)
+            if not room:
+                room=await g.create_text_channel('대여-'+uuid.uuid4().hex[:8],category=cat,topic=key,
+                    overwrites=bank_acl493(g,staff,0,i.user),reason='비공개 대여 상담')
+                await room.send('## 📝 대여 신청서\n게임 닉네임 / 상단 가입일\n희망 금액 및 사용 계획\n담보 품목·수량·단가\n상환 예정일 및 금액\n담보 스크린샷을 첨부해 주세요. 계정 정보는 가려 주세요.',allowed_mentions=NO_PING)
+            await i.followup.send('개인 신청방  '+room.mention,ephemeral=True)
+        except ValueError as e:await i.followup.send(str(e),ephemeral=True)
+        except discord.HTTPException:await i.followup.send('신청방 생성 또는 안내 오류입니다. 운영진에게 문의하세요.',ephemeral=True)
+        finally:bank_busy493.release()

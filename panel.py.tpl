@@ -103,6 +103,7 @@ def worker(token,commands):
         client.add_view(board)
         client.add_view(guild.SurveyButtons())
         client.add_view(guild.Center49())
+        client.add_view(guild.Bank493())
         lock=asyncio.Lock()
         def view35(g,force=False):
             events.put(('view35',(guild.display_roles(g),guild.display_members(g) if members else None,force)))
@@ -226,6 +227,15 @@ def worker(token,commands):
         async def action(mode):
             g=client.get_guild(guild.ID)
             if not client.is_ready() or not g: raise ValueError('__LOCAL_4__ 서버 연결을 확인하세요.')
+            if isinstance(mode,tuple) and mode[0]=='bank493':
+                try:
+                    async with lock:
+                        result=await guild.setupbank493(g,*mode[1:],confirm)
+                    events.put(('snapshot',snapshot_for(g)))
+                except Exception as exc:
+                    result='전당포 적용 중단 · '+(str(exc) if isinstance(exc,ValueError) else type(exc).__name__+' '+str(getattr(exc,'code','')))+' · 앞서 적용된 항목은 유지됩니다.'
+                events.put(('bank493',result))
+                return
             if mode=='publish492':
                 async with lock:
                     result=await guild.flush492(g)
@@ -516,7 +526,7 @@ def main():
     for section,titles in [
         ('대시보드',('운영 현황',)),
         ('상단원 관리',('멤버','승급 검토')),
-        ('지원 관리',('신청 관리','지원 설정','지원품 지급','지원 통계')),
+        ('지원 관리',('신청 관리','지원 설정','지원품 지급','지원 통계','전당포 설정')),
         ('역할 관리',('역할 관리','직책 설정','역할 표시')),
         ('채널 관리',('채널 현황','개인공간')),
         ('권한 관리',('권한 관리',)),
@@ -1405,7 +1415,7 @@ def main():
     caption(updates,'업데이트 내역')
     changes311=ScrolledText(updates,wrap='word',height=5,bg=surface,fg=fg,relief='flat',padx=12,pady=8,spacing3=6)
     changes311.pack(fill='both',expand=True)
-    for item in ['4.9.2    지원내역 자동 게시 · 3차 신청 · 상시 지급 기록','4.9.1    지원센터 채널 최초 자동 생성 및 복구','4.9.0    지원센터 · 신청과 승인 · 지급 이력 · 통계 및 결과 알림','4.4.0    대시보드 · 승급 검토 · 서버로그 · 지원품 기록 · 투표 통계','3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
+    for item in ['4.9.3    전당포 채널과 권한 설정 · 비공개 대여 신청방','4.9.2    지원내역 자동 게시 · 3차 신청 · 상시 지급 기록','4.9.1    지원센터 채널 최초 자동 생성 및 복구','4.9.0    지원센터 · 신청과 승인 · 지급 이력 · 통계 및 결과 알림','4.4.0    대시보드 · 승급 검토 · 서버로그 · 지원품 기록 · 투표 통계','3.11.0    메뉴 5개로 정리 · 권한 관리와 투표 관리 분리','3.10.0    초대 권한 점검 및 서버로그 봇 전용 작성','3.9.9    채널별 권한표와 멤버별 상세 보기','3.9.8    공지·규칙 작성 제한 및 전체 채널 권한 점검','3.9.7    통합 설문 생성 직책 제한 · 빈 양식과 지원 예시 분리','3.9.6    통합 설문 · 항목별 집계와 자동 마감','3.9.5    Discord 및 PC 투표 기간에 48시간 추가','3.9.4    Discord 건의 및 투표 안내판 · 생성과 결과 조회','3.9.3    공지사항·건의및투표 채널 투표 생성','3.9.2    자유공간 공개 개인일지 생성 및 중복 확인','3.9.1    공개 배포 자동 업데이트 • 업데이트 토큰 불필요','3.9.0    등급 우선 정렬, 개인 역할 기본색, 색상 충돌 확인 및 역할 복원','3.8.2    404 발생 시 계정 및 비공개 저장소 목록 교차 확인','3.8.1    데이터 토큰 사전 검증 및 저장소·파일 접근 오류 구분','3.8.0    비공개 데이터 동기화 및 작업 이력 복구','3.7.0    멤버별 개인공간 분리 및 비공개 일지·메모 생성','3.6.1    도방·대행수·행수 추가 및 직책별 분리 표시 지원','3.6.0    게시글 관리, 역할 안내 통합, 고정 및 재게시','3.5.0    역할별 멤버 분리 표시, 색상·순서와 목록 미리보기','3.4.0    멤버와 직책 관리, 수습 자동 지정, 색상과 운영진 채널 설정','3.3.0    자율 역할 21개, 직책 6개, 역할선택 채널 안내','3.2.0    채널 검색과 권한 필터, 사천왕 역할 상태, 연결 상태와 기록 분리','3.1.2    GitHub 주소 및 오류 진단 수정','3.1.1    Windows 토큰 저장 형식 수정','3.1.0    GitHub 자동 업데이트 지원']:
         changes311.insert('end',item+'\n')
     changes311.configure(state='disabled')
     changes311.yview_moveto(0)
@@ -1566,6 +1576,35 @@ def main():
         stats.yview_moveto(0)
     attempted491=False
     support491=tk.StringVar(value='봇 연결 대기')
+    bankpage=tab('전당포 설정')
+    caption(bankpage,'🏦 상단 전당포   |   새 설정을 선택한 뒤 미리보기에서 적용하세요. 초기 선택값은 현재 서버 상태와 다를 수 있습니다.')
+    caption(bankpage,'담당 직책은 네 채널 모두 작성 가능합니다. 서버 소유자와 관리자는 항상 접근할 수 있습니다.')
+    staffline=ttk.Frame(bankpage)
+    staffline.pack(anchor='w',pady=6)
+    officers={}
+    for n in guild.STAFF[:5]:
+        officers[n]=tk.BooleanVar(value=n in guild.STAFF[:2])
+        ttk.Checkbutton(staffline,text=n,variable=officers[n]).pack(side='left',padx=3)
+    caption(bankpage,'상단원 열람·작성은 수습상단원, 상단원, 정예상단원 역할에 적용됩니다.')
+    bankmodes=[]
+    for j,name in enumerate(guild.ROOMS493):
+        bar493=ttk.Frame(bankpage)
+        bar493.pack(fill='x',pady=4)
+        ttk.Label(bar493,text=name,width=25).pack(side='left')
+        box493=ttk.Combobox(bar493,state='readonly',values=guild.ACCESS493[:(3,2,3,1)[j]],width=18)
+        box493.current((1,1,1,0)[j])
+        box493.pack(side='left')
+        bankmodes.append(box493)
+    bankopen=tk.BooleanVar(value=False)
+    ttk.Checkbutton(bankpage,text='비공개 신청방 개설 버튼 활성화 (봇 연결 필요)',variable=bankopen).pack(anchor='w',pady=8)
+    caption(bankpage,'신청방은 신청자와 담당자만 사용합니다. 기존 신청방의 권한 변경·종료는 Discord에서 관리하세요.')
+    bankline=ttk.Frame(bankpage)
+    bankline.pack(fill='x')
+    def updatebank():
+        request(('bank493',[n for n,v in officers.items() if v.get()],[w.current() for w in bankmodes],bankopen.get()))
+    opbutton(bankline,'채널 생성·권한 적용 미리보기',updatebank)
+    bankstate=tk.StringVar(value='기본값은 접수 닫힘입니다. 적용 전에는 서버에 변경이 없습니다.')
+    ttk.Label(bankpage,textvariable=bankstate,wraplength=670,foreground=accent).pack(anchor='w',pady=8)
     center=tab('지원 설정')
     ttk.Label(center,textvariable=support491,foreground=accent,wraplength=730).pack(anchor='w')
     section311(center,'신규 상단원 성장 지원')
@@ -1812,6 +1851,9 @@ def main():
                 log(x)
                 messagebox.showinfo('공개 개인일지',x,parent=root)
             elif kind=='view35': receive_roles(x)
+            elif kind=='bank493':
+                bankstate.set(x)
+                log(x)
             elif kind=='support49':
                 support491.set(x)
                 log(x)
