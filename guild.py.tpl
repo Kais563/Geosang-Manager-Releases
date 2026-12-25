@@ -1931,17 +1931,35 @@ def bank_roles_member493(g,name):
     if len(hits)>1: raise ValueError(name+' 역할 중복')
     return hits
 
+def bank_layout494(channels):
+    cats=[c for c in channels if isinstance(c,discord.CategoryChannel) and norm398(c.name)==norm398(BANK493)]
+    if len(cats)>1: raise ValueError('상단 전당포 카테고리가 여러 개입니다. 이름을 확인하세요.')
+    cat=cats[0] if cats else None
+    local=[c for c in channels if cat and c.category_id==cat.id]
+    used={norm398(c.name) for c in local}
+    rooms=[]
+    planned=[]
+    for name in ROOMS493:
+        base=norm398(name)
+        matched=[c for c in local if isinstance(c,discord.TextChannel)
+            and re.fullmatch(re.escape(base)+r'(?:봇[0-9]*)?',norm398(c.name))
+            and re.fullmatch(r'bank493:(?:닫힘|접수중)(?::[0-9]+)?',c.topic or '')]
+        if len(matched)>1: raise ValueError(name+' 봇 관리 채널이 여러 개입니다. 중복을 확인하세요.')
+        room=matched[0] if matched else None
+        rooms.append(room)
+        if room:
+            planned.append(room.name)
+            continue
+        chosen=name
+        suffix=1
+        while norm398(chosen) in used:
+            chosen=name+'-봇'+(str(suffix) if suffix>1 else '')
+            suffix+=1
+        planned.append(chosen)
+    return cat,rooms,planned
+
 def bank_plan493(channels):
-    def one(name,kind):
-        hits=[c for c in channels if norm398(c.name)==norm398(name)]
-        if len(hits)>1 or (hits and not isinstance(hits[0],kind)): raise ValueError(name+' 중복 또는 유형 오류')
-        return hits[0] if hits else None
-    cat=one(BANK493,discord.CategoryChannel)
-    rooms=[one(n,discord.TextChannel) for n in ROOMS493]
-    for c in rooms:
-        if c and (not cat or c.category_id!=cat.id or not (c.topic or '').startswith(BANK_TAG)):
-            raise ValueError(c.name+' 기존 채널 보호를 위해 중단했습니다. 위치와 이름을 확인하세요.')
-    return cat,rooms
+    return bank_layout494(channels)[:2]
 
 def bank_sig493(c):
     if not c:return None
@@ -1956,17 +1974,18 @@ async def setupbank493(g,names,modes,opened,confirm):
     if any(modes) and not any(bank_roles_member493(g,n) for n in STAFF[5:8]):
         raise ValueError('수습상단원·상단원·정예상단원 역할을 먼저 생성하세요.')
     acls=[bank_acl493(g,staff,m) for m in modes]
-    cat,rooms=bank_plan493(await g.fetch_channels())
+    cat,rooms,planned=bank_layout494(await g.fetch_channels())
     sig=list(map(bank_sig493,[cat,*rooms]))
     msg=['전당포 채널 생성 및 권한 적용','담당자 작성 가능  '+' / '.join(names),
          '상단원 범위  수습·정식·정예','신청 접수 '+('열기' if opened else '닫기')]
-    msg += [('기존 권한 교체  ' if c else '새로 생성  ')+n+' · '+ACCESS493[m] for n,c,m in zip(ROOMS493,rooms,modes)]
+    msg += [('기존 권한 교체  ' if c else '새로 생성  ')+n+' · '+ACCESS493[m] for n,c,m in zip(planned,rooms,modes)]
+    if planned!=list(ROOMS493): msg.append('직접 만든 채널은 그대로 두고 위 채널만 관리합니다.')
     msg+=['신청 안내 버튼을 게시·갱신합니다. 기존 개인 상담방 권한은 유지됩니다.','서버 소유자와 관리자는 비공개 채널도 볼 수 있습니다.']
     if not await confirm('\n'.join(msg)):return '전당포 변경 취소'
     if not bank_busy493.acquire(False):raise ValueError('신청 처리 중입니다. 다시 시도하세요.')
     try:
-        cat,rooms=bank_plan493(await g.fetch_channels())
-        if sig!=list(map(bank_sig493,[cat,*rooms])) or bank_roles493(g,names)!=staff:
+        cat,rooms,again=bank_layout494(await g.fetch_channels())
+        if planned!=again or sig!=list(map(bank_sig493,[cat,*rooms])) or bank_roles493(g,names)!=staff:
             raise ValueError('권한 또는 채널 변경 감지. 다시 확인하세요.')
         if not cat:
             cat=await g.create_category(BANK493,overwrites=bank_acl493(g,[],0),reason='상단 전당포')
@@ -1974,7 +1993,7 @@ async def setupbank493(g,names,modes,opened,confirm):
             c=rooms[j]
             topic=BANK_TAG+'닫힘'
             if not c:
-                c=await g.create_text_channel(ROOMS493[j],category=cat,topic=topic,overwrites=acls[j],reason='전당포 생성')
+                c=await g.create_text_channel(planned[j],category=cat,topic=topic,overwrites=acls[j],reason='전당포 생성')
             else:
                 c=await c.edit(overwrites=acls[j],reason='전당포 권한 적용')
             rooms[j]=c
