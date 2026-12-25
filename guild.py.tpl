@@ -1959,16 +1959,42 @@ async def bank_create496(g,cat,name,topic):
             raise ValueError(name+' 비공개 생성 거부 (50013) · '+cat.name+' 권한에서 상단 관리인의 채널 관리·권한 관리·채널 보기를 확인하세요.') from exc
         return await g.create_text_channel(name,category=fresh,topic=topic,reason='전당포 비공개 카테고리 상속')
 
-def bank_overwrites495(g,c,acl):
-    # Retain previously restricted optional actions. Skip an unchanged overwrite entirely.
-    effective=c.permissions_for(g.me)
-    old=c.overwrites
+def bank_overwrites497(g,cat,c,acl):
+    # Parent overwrites can narrow what a bot may write on a child channel.
+    current=c.overwrites
+    parent=cat.permissions_for(g.me)
+    own=c.permissions_for(g.me)
+    previous=current.get(g.default_role,discord.PermissionOverwrite())
+    if g.me in current and own.view_channel:
+        bot=discord.PermissionOverwrite.from_pair(*current[g.me].pair())
+        bot.view_channel=bot.send_messages=bot.read_message_history=True
+        acl[g.me]=bot
     for key in ('create_public_threads','create_private_threads','send_messages_in_threads','create_instant_invite','add_reactions'):
-        if not getattr(effective,key) and getattr(old.get(g.default_role),key,None) is not False:
-            setattr(acl[g.default_role],key,None)
-        if getattr(old.get(g.default_role),key,None) is False:
-            setattr(acl[g.default_role],key,False)
+        if not (getattr(parent,key) and getattr(own,key)):
+            setattr(acl[g.default_role],key,False if getattr(previous,key) is False else None)
+    if not parent.attach_files or not own.attach_files:
+        for obj,ow in acl.items():
+            if obj!=g.me: ow.attach_files=None
     return acl
+
+async def bank_write497(g,cat,c,acl):
+    desired=bank_overwrites497(g,cat,c,acl)
+    old=c.overwrites
+    if old==desired: return
+    # Restrict the default role first, revoke obsolete entries, then grant access.
+    order=[g.me,g.default_role]+[t for t in old if t not in desired]+[t for t in desired if t not in (g.me,g.default_role)]
+    for t in order:
+        value=desired.get(t)
+        if old.get(t)==value:continue
+        try:
+            await c.set_permissions(t,overwrite=value,reason='상단 전당포 채널 권한')
+        except discord.Forbidden as exc:
+            label='상단 관리인' if t==g.me else getattr(t,'name',str(t.id))
+            keys={'view_channel':'채널 보기','send_messages':'메시지 전송','read_message_history':'기록 보기',
+                  'create_instant_invite':'초대','add_reactions':'반응','create_public_threads':'공개 스레드',
+                  'create_private_threads':'비공개 스레드','send_messages_in_threads':'스레드 전송'}
+            bits=' · '.join(keys.get(k,k) for k,v in value if v is not None) if value else '기존 설정 제거'
+            raise ValueError(f'{c.name} → {label} 권한 변경 거부 ({exc.code}) · {bits} · 해당 채널에서 봇의 권한 관리 확인') from exc
 
 def bank_roles_member493(g,name):
     hits=[r for r in g.roles if r.name==name]
@@ -2020,7 +2046,7 @@ async def setupbank493(g,names,modes,opened,confirm):
         raise ValueError('수습상단원·상단원·정예상단원 역할을 먼저 생성하세요.')
     acls=[bank_acl493(g,staff,m) for m in modes]
     cat,rooms,planned=bank_layout494(await g.fetch_channels())
-    if cat and not all(rooms): bank_check495(g,cat)
+    if cat: bank_check495(g,cat,True)
     for room in rooms:
         if room: bank_check495(g,room,True)
     sig=list(map(bank_sig493,[cat,*rooms]))
@@ -2039,6 +2065,7 @@ async def setupbank493(g,names,modes,opened,confirm):
         if not cat:
             step=BANK493+" 카테고리 생성"
             cat=await g.create_category(BANK493,overwrites=bank_private496(g),reason='상단 전당포')
+        bank_check495(g,cat,True)
         for j in (3,0,2,1):
             c=rooms[j]
             topic=BANK_TAG+'닫힘'
@@ -2047,9 +2074,7 @@ async def setupbank493(g,names,modes,opened,confirm):
                 c=await bank_create496(g,cat,planned[j],topic)
             step=c.name+' 담당자 및 상단원 권한 설정'
             bank_check495(g,c,True)
-            desired=bank_overwrites495(g,c,acls[j])
-            if c.overwrites!=desired:
-                c=await c.edit(overwrites=desired,reason='전당포 권한 적용')
+            await bank_write497(g,cat,c,acls[j])
             rooms[j]=c
         c=rooms[1]
         old=None
@@ -2098,7 +2123,7 @@ class Bank493(discord.ui.View):
                 room=await bank_create496(g,cat,'대여-'+uuid.uuid4().hex[:8],key)
             if set(room.overwrites)=={g.default_role,g.me} and room.overwrites[g.default_role].view_channel is False:
                 bank_check495(g,room,True)
-                desired=bank_overwrites495(g,room,bank_acl493(g,staff,0,i.user))
+                desired=bank_overwrites497(g,cat,room,bank_acl493(g,staff,0,i.user))
                 room=await room.edit(overwrites=desired,reason='비공개 대여 상담')
                 await room.send('## 📝 대여 신청서\n게임 닉네임 / 상단 가입일\n희망 금액 및 사용 계획\n담보 품목·수량·단가\n상환 예정일 및 금액\n담보 스크린샷을 첨부해 주세요. 계정 정보는 가려 주세요.',allowed_mentions=NO_PING)
             await i.followup.send('개인 신청방  '+room.mention,ephemeral=True)
