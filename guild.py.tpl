@@ -1915,15 +1915,38 @@ def bank_roles493(g,names):
     return out
 
 def bank_acl493(g,staff,mode,member=None):
-    acl={g.default_role:discord.PermissionOverwrite(view_channel=False,send_messages=False,
-        create_public_threads=False,create_private_threads=False,send_messages_in_threads=False,
-        create_instant_invite=False,add_reactions=False)}
+    # Only write permissions we actually control. Never omit the privacy boundary.
+    perms=g.me.guild_permissions
+    acl={g.default_role:discord.PermissionOverwrite(view_channel=False,send_messages=False)}
+    for key in ('create_public_threads','create_private_threads','send_messages_in_threads','create_instant_invite','add_reactions'):
+        if getattr(perms,key):
+            setattr(acl[g.default_role],key,False)
     if mode:
         for name in STAFF[5:8]:
             for role in bank_roles_member493(g,name):
                 acl[role]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=mode==2)
     for target in [*staff,g.me]+([member] if member else []):
-        acl[target]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=True,attach_files=True,embed_links=True)
+        acl[target]=discord.PermissionOverwrite(view_channel=True,read_message_history=True,send_messages=True)
+        if member and perms.attach_files: acl[target].attach_files=True
+    return acl
+
+def bank_check495(g,channel=None,editing=False):
+    labels={'view_channel':'채널 보기','manage_channels':'채널 관리','manage_roles':'역할 관리',
+            'send_messages':'메시지 보내기','read_message_history':'메시지 기록 보기'}
+    if channel and not editing: labels={'view_channel':'채널 보기','manage_channels':'채널 관리'}
+    p=channel.permissions_for(g.me) if channel else g.me.guild_permissions
+    missing=[label for k,label in labels.items() if not getattr(p,k)]
+    if missing: raise ValueError((channel.name if channel else '서버')+' · 상단 관리인 봇에 필요한 권한 → '+', '.join(missing))
+
+def bank_overwrites495(g,c,acl):
+    # Retain previously restricted optional actions. Skip an unchanged overwrite entirely.
+    effective=c.permissions_for(g.me)
+    old=c.overwrites
+    for key in ('create_public_threads','create_private_threads','send_messages_in_threads','create_instant_invite','add_reactions'):
+        if not getattr(effective,key) and getattr(old.get(g.default_role),key,None) is not False:
+            setattr(acl[g.default_role],key,None)
+        if getattr(old.get(g.default_role),key,None) is False:
+            setattr(acl[g.default_role],key,False)
     return acl
 
 def bank_roles_member493(g,name):
@@ -1970,11 +1993,15 @@ async def setupbank493(g,names,modes,opened,confirm):
         raise ValueError('대상 서버 및 권한 확인 필요')
     if not g.me.guild_permissions.manage_channels or not g.me.guild_permissions.manage_roles:
         raise ValueError('봇의 채널 관리와 역할 관리 권한이 필요합니다.')
+    bank_check495(g)
     staff=bank_roles493(g,names)
     if any(modes) and not any(bank_roles_member493(g,n) for n in STAFF[5:8]):
         raise ValueError('수습상단원·상단원·정예상단원 역할을 먼저 생성하세요.')
     acls=[bank_acl493(g,staff,m) for m in modes]
     cat,rooms,planned=bank_layout494(await g.fetch_channels())
+    if cat and not all(rooms): bank_check495(g,cat)
+    for room in rooms:
+        if room: bank_check495(g,room,True)
     sig=list(map(bank_sig493,[cat,*rooms]))
     msg=['전당포 채널 생성 및 권한 적용','담당자 작성 가능  '+' / '.join(names),
          '상단원 범위  수습·정식·정예','신청 접수 '+('열기' if opened else '닫기')]
@@ -1983,22 +2010,29 @@ async def setupbank493(g,names,modes,opened,confirm):
     msg+=['신청 안내 버튼을 게시·갱신합니다. 기존 개인 상담방 권한은 유지됩니다.','서버 소유자와 관리자는 비공개 채널도 볼 수 있습니다.']
     if not await confirm('\n'.join(msg)):return '전당포 변경 취소'
     if not bank_busy493.acquire(False):raise ValueError('신청 처리 중입니다. 다시 시도하세요.')
+    step='전당포 채널 조회'
     try:
         cat,rooms,again=bank_layout494(await g.fetch_channels())
         if planned!=again or sig!=list(map(bank_sig493,[cat,*rooms])) or bank_roles493(g,names)!=staff:
             raise ValueError('권한 또는 채널 변경 감지. 다시 확인하세요.')
         if not cat:
+            step=BANK493+" 카테고리 생성"
             cat=await g.create_category(BANK493,overwrites=bank_acl493(g,[],0),reason='상단 전당포')
         for j in (3,0,2,1):
             c=rooms[j]
             topic=BANK_TAG+'닫힘'
             if not c:
+                step=planned[j]+' 채널 생성'
                 c=await g.create_text_channel(planned[j],category=cat,topic=topic,overwrites=acls[j],reason='전당포 생성')
             else:
-                c=await c.edit(overwrites=acls[j],reason='전당포 권한 적용')
+                step=c.name+' 채널 권한 변경'
+                desired=bank_overwrites495(g,c,acls[j])
+                if c.overwrites!=desired:
+                    c=await c.edit(overwrites=desired,reason='전당포 권한 적용')
             rooms[j]=c
         c=rooms[1]
         old=None
+        step=c.name+' 신청 안내 조회'
         ref=c.topic.split(':')[-1]
         if ref.isdecimal():
             try: old=await c.fetch_message(int(ref))
@@ -2006,9 +2040,17 @@ async def setupbank493(g,names,modes,opened,confirm):
         if old and old.author.id!=g.me.id:raise ValueError('전당포 신청 안내 작성자가 다릅니다.')
         body='## 🏦 상단 전당포\n'+('아래 버튼으로 개인 신청방을 열어 주세요. 본인·담당자·서버 관리자가 볼 수 있습니다. 신청은 대여 승인이 아닙니다.' if opened else '현재 대여 신청 접수가 닫혀 있습니다.')
         opts=dict(content=body,view=Bank493() if opened else None,allowed_mentions=NO_PING)
+        step=c.name+' 신청 안내 게시'
         post=await old.edit(**opts) if old else await c.send(**opts)
-        await c.edit(topic=BANK_TAG+('접수중' if opened else '닫힘')+':'+str(post.id))
+        step=c.name+' 채널 주제 변경'
+        topic=BANK_TAG+('접수중' if opened else '닫힘')+':'+str(post.id)
+        if c.topic!=topic: await c.edit(topic=topic)
         return '전당포 4개 채널 적용 완료 · 신청 '+('접수 중' if opened else '닫힘')
+    except discord.Forbidden as exc:
+        hint='채널 관리·역할 관리 및 상위 카테고리 권한'
+        if '안내 조회' in step: hint='채널 보기·메시지 기록 보기'
+        if '안내 게시' in step: hint='메시지 보내기'
+        raise ValueError(f'{step} 거부 ({exc.code}) · 상단 관리인 봇의 {hint} 확인') from exc
     finally:bank_busy493.release()
 
 class Bank493(discord.ui.View):
